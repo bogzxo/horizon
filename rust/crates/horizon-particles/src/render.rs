@@ -3,7 +3,7 @@ use horizon_graphics::{BlendMode, Canvas, Color, Image, Rect};
 
 use crate::types::ParticleInstance;
 #[cfg(feature = "graphics")]
-use horizon_graphics::{GraphicsDevice, GraphicsError, RenderTarget, wgpu};
+use horizon_graphics::{GraphicsDevice, GraphicsError, RenderTarget, gpu};
 #[cfg(feature = "graphics")]
 use std::num::NonZeroU64;
 
@@ -226,23 +226,23 @@ pub struct ParticleBatchItem<'a> {
 #[cfg(feature = "graphics")]
 struct CachedSimGroup {
     simulator_id: u64,
-    group: wgpu::BindGroup,
+    group: gpu::BindGroup,
 }
 
 /// WebGPU instanced particle renderer. Consumes GPU simulator instance buffers directly (no readback).
 #[cfg(feature = "graphics")]
 pub struct ParticleRenderer2D {
-    device: wgpu::Device,
-    shader: wgpu::ShaderModule,
-    bind_group_layout: wgpu::BindGroupLayout,
-    pipeline_layout: wgpu::PipelineLayout,
-    pipelines: [Option<wgpu::RenderPipeline>; 5],
+    device: gpu::Device,
+    shader: gpu::ShaderModule,
+    bind_group_layout: gpu::BindGroupLayout,
+    pipeline_layout: gpu::PipelineLayout,
+    pipelines: [Option<gpu::RenderPipeline>; 5],
     uniform_stride: u64,
-    uniform: wgpu::Buffer,
+    uniform: gpu::Buffer,
     uniform_capacity: usize,
     uniform_scratch: Vec<u8>,
     cached_groups: Vec<CachedSimGroup>,
-    format: wgpu::TextureFormat,
+    format: gpu::TextureFormat,
 }
 
 #[cfg(feature = "graphics")]
@@ -291,38 +291,38 @@ fn blend_index(mode: BlendMode) -> usize {
 }
 
 #[cfg(feature = "graphics")]
-fn blend_state(mode: BlendMode) -> Option<wgpu::BlendState> {
+fn blend_state(mode: BlendMode) -> Option<gpu::BlendState> {
     match mode {
         BlendMode::Alpha | BlendMode::SubpixelErase | BlendMode::SubpixelInk => {
-            Some(wgpu::BlendState::ALPHA_BLENDING)
+            Some(gpu::BlendState::ALPHA_BLENDING)
         }
-        BlendMode::Premultiplied => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        BlendMode::Premultiplied => Some(gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         BlendMode::Replace => None,
-        BlendMode::Multiply => Some(wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Dst,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
+        BlendMode::Multiply => Some(gpu::BlendState {
+            color: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::Dst,
+                dst_factor: gpu::BlendFactor::OneMinusSrcAlpha,
+                operation: gpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent::OVER,
+            alpha: gpu::BlendComponent::OVER,
         }),
-        BlendMode::Additive => Some(wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
+        BlendMode::Additive => Some(gpu::BlendState {
+            color: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::SrcAlpha,
+                dst_factor: gpu::BlendFactor::One,
+                operation: gpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent::OVER,
+            alpha: gpu::BlendComponent::OVER,
         }),
     }
 }
 
 #[cfg(feature = "graphics")]
-fn create_uniform_buffer(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+fn create_uniform_buffer(device: &gpu::Device, bytes: u64) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
         label: Some("horizon-particles-render-uniform"),
         size: bytes,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
@@ -332,12 +332,12 @@ impl ParticleRenderer2D {
     const INITIAL_UNIFORM_CAPACITY: usize = 8;
     const MAX_CACHED_GROUPS: usize = 64;
 
-    pub fn new(device: &GraphicsDevice, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &GraphicsDevice, format: gpu::TextureFormat) -> Self {
         let shader = device
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("horizon-particles-render"),
-                source: wgpu::ShaderSource::Wgsl(PARTICLE_RENDER_WGSL.into()),
+                source: gpu::ShaderSource::Wgsl(PARTICLE_RENDER_WGSL.into()),
             });
         let align = u64::from(device.device.limits().min_uniform_buffer_offset_alignment).max(1);
         let uniform_stride =
@@ -345,14 +345,14 @@ impl ParticleRenderer2D {
         let bind_group_layout =
             device
                 .device
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                     label: Some("horizon-particles-render-bgl"),
                     entries: &[
-                        wgpu::BindGroupLayoutEntry {
+                        gpu::BindGroupLayoutEntry {
                             binding: 0,
-                            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
+                            visibility: gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT,
+                            ty: gpu::BindingType::Buffer {
+                                ty: gpu::BufferBindingType::Uniform,
                                 has_dynamic_offset: true,
                                 min_binding_size: NonZeroU64::new(
                                     std::mem::size_of::<ParticleUniform>() as u64,
@@ -360,11 +360,11 @@ impl ParticleRenderer2D {
                             },
                             count: None,
                         },
-                        wgpu::BindGroupLayoutEntry {
+                        gpu::BindGroupLayoutEntry {
                             binding: 1,
-                            visibility: wgpu::ShaderStages::VERTEX,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            visibility: gpu::ShaderStages::VERTEX,
+                            ty: gpu::BindingType::Buffer {
+                                ty: gpu::BufferBindingType::Storage { read_only: true },
                                 has_dynamic_offset: false,
                                 min_binding_size: None,
                             },
@@ -375,7 +375,7 @@ impl ParticleRenderer2D {
         let pipeline_layout =
             device
                 .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                     label: Some("horizon-particles-render-pl"),
                     bind_group_layouts: &[Some(&bind_group_layout)],
                     immediate_size: 0,
@@ -401,7 +401,7 @@ impl ParticleRenderer2D {
         renderer
     }
 
-    pub fn matches_device(&self, device: &GraphicsDevice, format: wgpu::TextureFormat) -> bool {
+    pub fn matches_device(&self, device: &GraphicsDevice, format: gpu::TextureFormat) -> bool {
         self.device == device.device && self.format == format
     }
 
@@ -410,28 +410,28 @@ impl ParticleRenderer2D {
         if self.pipelines[idx].is_none() {
             let pipeline = self
                 .device
-                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                .create_render_pipeline(&gpu::RenderPipelineDescriptor {
                     label: Some("horizon-particles-render"),
                     layout: Some(&self.pipeline_layout),
-                    vertex: wgpu::VertexState {
+                    vertex: gpu::VertexState {
                         module: &self.shader,
                         entry_point: Some("vs"),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        compilation_options: gpu::PipelineCompilationOptions::default(),
                         buffers: &[],
                     },
-                    fragment: Some(wgpu::FragmentState {
+                    fragment: Some(gpu::FragmentState {
                         module: &self.shader,
                         entry_point: Some("fs"),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
+                        compilation_options: gpu::PipelineCompilationOptions::default(),
+                        targets: &[Some(gpu::ColorTargetState {
                             format: self.format,
                             blend: blend_state(mode),
-                            write_mask: wgpu::ColorWrites::ALL,
+                            write_mask: gpu::ColorWrites::ALL,
                         })],
                     }),
-                    primitive: wgpu::PrimitiveState::default(),
+                    primitive: gpu::PrimitiveState::default(),
                     depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
+                    multisample: gpu::MultisampleState::default(),
                     multiview_mask: None,
                     cache: horizon_graphics::pipeline_store::of(&self.device).cache(),
                 });
@@ -477,19 +477,19 @@ impl ParticleRenderer2D {
         if self.cached_groups.len() >= Self::MAX_CACHED_GROUPS {
             self.cached_groups.remove(0);
         }
-        let group = device.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = device.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("horizon-particles-render-bg"),
             layout: &self.bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
                         buffer: &self.uniform,
                         offset: 0,
                         size: NonZeroU64::new(std::mem::size_of::<ParticleUniform>() as u64),
                     }),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
                     resource: simulator.instances_buffer().as_entire_binding(),
                 },
@@ -533,7 +533,7 @@ impl ParticleRenderer2D {
     pub fn render_to_view(
         &mut self,
         device: &GraphicsDevice,
-        view: &wgpu::TextureView,
+        view: &gpu::TextureView,
         extent: [u32; 2],
         scale: f32,
         transform: Affine2,
@@ -566,7 +566,7 @@ impl ParticleRenderer2D {
     pub fn render_batch(
         &mut self,
         device: &GraphicsDevice,
-        view: &wgpu::TextureView,
+        view: &gpu::TextureView,
         extent: [u32; 2],
         scale: f32,
         sources: &[ParticleBatchItem<'_>],
@@ -711,7 +711,7 @@ impl ParticleRenderer2D {
         }
 
         let load = match clear {
-            None => wgpu::LoadOp::Load,
+            None => gpu::LoadOp::Load,
             Some(c) => {
                 let c = if self.format.has_srgb_suffix() {
                     c.linear()
@@ -719,7 +719,7 @@ impl ParticleRenderer2D {
                     c
                 }
                 .premultiplied();
-                wgpu::LoadOp::Clear(wgpu::Color {
+                gpu::LoadOp::Clear(gpu::Color {
                     r: f64::from(c.r),
                     g: f64::from(c.g),
                     b: f64::from(c.b),
@@ -730,15 +730,15 @@ impl ParticleRenderer2D {
 
         let mut encoder = device.encoder("horizon-particles-render");
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("horizon-particles-render-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
+                    ops: gpu::Operations {
                         load,
-                        store: wgpu::StoreOp::Store,
+                        store: gpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
@@ -769,7 +769,7 @@ impl ParticleRenderer2D {
         Ok(draws.len() as u32)
     }
 
-    pub fn format(&self) -> wgpu::TextureFormat {
+    pub fn format(&self) -> gpu::TextureFormat {
         self.format
     }
 }

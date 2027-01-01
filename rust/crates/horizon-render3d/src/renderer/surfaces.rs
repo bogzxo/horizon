@@ -50,22 +50,22 @@ impl Snapshot {
             log_warning!("Surface snapshot exceeds the storage binding size.");
             return None;
         }
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("opaque surfaces"),
-            source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
+            source: horizon_gpu::ShaderSource::Wgsl(SOURCE.into()),
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some("opaque surfaces"), layout: None, module: &shader, entry_point: Some("capture"),
             compilation_options: Default::default(), cache: None,
         });
         let buffer = storage_buffer(ctx.gpu, "opaque surfaces", bytes);
         let maps = [&targets.depth.view, &targets.gb_color.view, &targets.gb_params.view, &targets.gb_normal.view,
                     &targets.reaching.view, &targets.occlusion, &targets.indirect[targets.indirect_now], &targets.hdr.view];
-        let mut entries: Vec<_> = maps.into_iter().enumerate().map(|(i, map)| wgpu::BindGroupEntry {
-            binding: i as u32, resource: wgpu::BindingResource::TextureView(map),
+        let mut entries: Vec<_> = maps.into_iter().enumerate().map(|(i, map)| horizon_gpu::BindGroupEntry {
+            binding: i as u32, resource: horizon_gpu::BindingResource::TextureView(map),
         }).collect();
-        entries.push(wgpu::BindGroupEntry { binding: 8, resource: buffer.as_entire_binding() });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        entries.push(horizon_gpu::BindGroupEntry { binding: 8, resource: buffer.as_entire_binding() });
+        let group = device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("opaque surfaces"), layout: &pipeline.get_bind_group_layout(0), entries: &entries,
         });
         {
@@ -83,7 +83,7 @@ impl Snapshot {
     pub(super) fn save(self, gpu: &Gpu) {
         use std::io::Write;
         self.copy.map();
-        if gpu.device.poll(wgpu::PollType::wait_indefinitely()).is_err() { return; }
+        if gpu.device.poll(horizon_gpu::PollType::wait_indefinitely()).is_err() { return; }
         let result = self.copy.take(|data| std::fs::File::create_new(&self.path).and_then(|mut file| file.write_all(data)));
         if !matches!(result, Some(Some(Ok(())))) {
             log_warning!("Surface readback failed at {:?}, {:?}", self.path, result);
@@ -93,7 +93,7 @@ impl Snapshot {
 
 #[test]
 fn opaque_surface_snapshot_is_valid() {
-    use wgpu::naga::{front::wgsl, valid};
+    use horizon_gpu::naga::{front::wgsl, valid};
     let module = wgsl::parse_str(SOURCE).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SOURCE)));
     let mut validator = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all());
     validator.validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SOURCE)));

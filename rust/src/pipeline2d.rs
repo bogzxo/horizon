@@ -26,7 +26,7 @@ use horizon_graphics::effects::{
     PostEffect as GraphicsPostEffect,
 };
 use horizon_graphics::{
-    Canvas, GpuLayers, GraphicsDevice, GraphicsError, RenderStats, RenderTarget, Renderer2D, wgpu,
+    Canvas, GpuLayers, GraphicsDevice, GraphicsError, RenderStats, RenderTarget, Renderer2D,
 };
 #[cfg(feature = "effects")]
 use horizon_lighting::{Lighting2D, RendererLight2D};
@@ -662,7 +662,7 @@ impl PresentationPostCache {
 pub type ParticleRenderHook2D = Box<
     dyn FnMut(
         &GraphicsDevice,
-        &wgpu::TextureView,
+        &horizon_gpu::TextureView,
         &ParticlePassContext,
     ) -> Result<(), GraphicsError>
     + Send,
@@ -705,7 +705,7 @@ struct RegisteredParticle {
 /// composites with point/linear + rotation + DPI/fit coverage, and layers unlit UI crisp over the world.
 pub struct Pipeline2D {
     gpu: GraphicsDevice,
-    output_format: wgpu::TextureFormat,
+    output_format: horizon_gpu::TextureFormat,
     linear_surface: bool,
     output_renderer: Renderer2D,
     offscreen_renderer: Option<Renderer2D>,
@@ -764,21 +764,21 @@ pub struct Pipeline2D {
     last_path: Renderer2DPath,
 }
 
-fn post_format(output: wgpu::TextureFormat) -> horizon_graphics::TargetFormat {
-    if output == wgpu::TextureFormat::Rgba16Float {
+fn post_format(output: horizon_gpu::TextureFormat) -> horizon_graphics::TargetFormat {
+    if output == horizon_gpu::TextureFormat::Rgba16Float {
         horizon_graphics::TargetFormat::Rgba16Float
     } else {
         horizon_graphics::TargetFormat::Rgba8
     }
 }
 impl Pipeline2D {
-    pub fn new(gpu: &GraphicsDevice, output_format: wgpu::TextureFormat) -> Self {
+    pub fn new(gpu: &GraphicsDevice, output_format: horizon_gpu::TextureFormat) -> Self {
         Self::with_config(gpu, output_format, Pipeline2DConfig::default())
     }
 
     pub fn with_config(
         gpu: &GraphicsDevice,
-        output_format: wgpu::TextureFormat,
+        output_format: horizon_gpu::TextureFormat,
         config: Pipeline2DConfig,
     ) -> Self {
         let format = post_format(output_format);
@@ -855,16 +855,16 @@ impl Pipeline2D {
         &self.gpu
     }
 
-    pub(crate) fn set_surface_space(&mut self, space: wgpu::SurfaceColorSpace) {
-        self.linear_surface = space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
+    pub(crate) fn set_surface_space(&mut self, space: horizon_gpu::SurfaceColorSpace) {
+        self.linear_surface = space == horizon_gpu::SurfaceColorSpace::ExtendedSrgbLinear;
     }
 
-    pub fn output_format(&self) -> wgpu::TextureFormat {
+    pub fn output_format(&self) -> horizon_gpu::TextureFormat {
         self.output_format
     }
 
     /// Rebuilds all GPU pipelines and clears pooled targets after a device reset or format change.
-    pub fn reset_device(&mut self, gpu: &GraphicsDevice, output_format: wgpu::TextureFormat) {
+    pub fn reset_device(&mut self, gpu: &GraphicsDevice, output_format: horizon_gpu::TextureFormat) {
         let format = post_format(output_format);
         self.linear_surface = false;
         self.pool.format = format;
@@ -1368,7 +1368,7 @@ impl Pipeline2D {
     /// Executes the 2D pipeline for one frame into `output_view`, layering `input.ui` over world.
     pub fn render(
         &mut self,
-        output_view: &wgpu::TextureView,
+        output_view: &horizon_gpu::TextureView,
         output_extent: [u32; 2],
         scale_factor: f32,
         input: FrameInput2D<'_>,
@@ -1378,7 +1378,7 @@ impl Pipeline2D {
 
     pub(crate) fn render_frame(
         &mut self,
-        output_view: &wgpu::TextureView,
+        output_view: &horizon_gpu::TextureView,
         output_extent: [u32; 2],
         scale_factor: f32,
         input: FrameInput2D<'_>,
@@ -1717,7 +1717,7 @@ impl Pipeline2D {
             } else {
                 None
             };
-            fn view(target: &Option<pool::PooledTarget>) -> Option<&wgpu::TextureView> {
+            fn view(target: &Option<pool::PooledTarget>) -> Option<&horizon_gpu::TextureView> {
                 target.as_ref().map(|t| t.target().view())
             }
             light_renderer.render_surfaces(
@@ -2217,7 +2217,7 @@ impl Pipeline2D {
         &mut self,
         to_output: bool,
         stage: ParticleStage2D,
-        view: &wgpu::TextureView,
+        view: &horizon_gpu::TextureView,
         target_extent: [u32; 2],
         output_extent: [u32; 2],
         scale: f32,
@@ -2335,7 +2335,7 @@ mod material_pixels {
     // Reuse the same pipeline, cached passes and device across attachment changes.
     async fn verify_float_switches(gpu: &GraphicsDevice, pipeline: &mut Pipeline2D) {
         use horizon_graphics::TargetFormat::{Rgba8, Rgba16Float};
-        use wgpu::SurfaceColorSpace::{Auto, ExtendedSrgb, ExtendedSrgbLinear};
+        use horizon_gpu::SurfaceColorSpace::{Auto, ExtendedSrgb, ExtendedSrgbLinear};
         pipeline
             .post_mut()
             .add_graphics_effect("blur", BlurEffect::new(2.0));

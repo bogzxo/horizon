@@ -51,9 +51,9 @@ pub(super) struct SurfaceOwner(EventLoopProxy<ToWindow>);
 impl SurfaceOwner {
     pub fn create(
         &self,
-        instance: wgpu::Instance,
+        instance: horizon_gpu::Instance,
         window: Arc<Window>,
-    ) -> Result<wgpu::Surface<'static>, RunError> {
+    ) -> Result<horizon_gpu::Surface<'static>, RunError> {
         // winit exposes the window handle on its owning thread. Passing the
         // Arc to wgpu also keeps the native window alive for the surface.
         let (give, given) = mpsc::sync_channel(1);

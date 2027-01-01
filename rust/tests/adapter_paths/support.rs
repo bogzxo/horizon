@@ -2,7 +2,7 @@
 
 use horizon::glam::Vec2;
 use horizon::graphics::{
-    Canvas, Color, GraphicsDevice, Rect, RenderTarget, Renderer2D, Vertex2D, wgpu,
+    Canvas, Color, GraphicsDevice, Rect, RenderTarget, Renderer2D, Vertex2D,
 };
 
 /// The environment variable every GPU case needs set to `1`.
@@ -47,7 +47,7 @@ fn open() -> GraphicsDevice {
     // Errors the device reports outside a scope would otherwise surface only as the default panic;
     // print them first with the case that caused them, then fail exactly as the default does.
     gpu.device
-        .on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| {
+        .on_uncaptured_error(std::sync::Arc::new(|e: horizon_gpu::Error| {
             eprintln!("uncaptured wgpu error: {e}");
             panic!("uncaptured wgpu error: {e}");
         }));
@@ -63,7 +63,7 @@ fn open() -> GraphicsDevice {
         info.device,
         gpu.device.features()
     ));
-    if info.device_type == wgpu::DeviceType::Cpu {
+    if info.device_type == horizon_gpu::DeviceType::Cpu {
         assert_eq!(
             std::env::var("HORIZON_GPU_ALLOW_SOFTWARE").as_deref(),
             Ok("1"),

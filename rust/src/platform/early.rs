@@ -10,7 +10,7 @@ use crate::scene3d::Making3D;
 use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-type Found = Result<(wgpu::Instance, GraphicsDevice), RunError>;
+type Found = Result<(horizon_gpu::Instance, GraphicsDevice), RunError>;
 
 #[cfg(feature = "nanite")]
 static BEGUN_3D: Mutex<Begun3D> = Mutex::new(Begun3D { wanted: false, device: None, making: None });
@@ -20,7 +20,7 @@ static BEGUN_3D: Mutex<Begun3D> = Mutex::new(Begun3D { wanted: false, device: No
 struct Begun3D {
     wanted: bool,
     device: Option<GraphicsDevice>,
-    making: Option<(wgpu::Device, Making3D)>,
+    making: Option<(horizon_gpu::Device, Making3D)>,
 }
 
 #[cfg(feature = "nanite")]
@@ -85,7 +85,7 @@ pub fn prepare_graphics() {
 
 /// The device that was begun, once it is there. `None` when there is none or it failed, and then the
 /// usual way, which knows the window, finds one or says what is wrong.
-pub(super) fn take() -> Option<(wgpu::Instance, GraphicsDevice)> {
+pub(super) fn take() -> Option<(horizon_gpu::Instance, GraphicsDevice)> {
     let begun = BEGUN.lock().unwrap_or_else(PoisonError::into_inner).take();
     begun?.join().ok()?.ok()
 }

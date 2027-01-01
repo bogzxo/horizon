@@ -282,21 +282,21 @@ mod on_the_gpu {
         /// Not for ever, because a GPU that hangs would keep the test from failing.
         fn wait(&self) {
             let timeout = Some(std::time::Duration::from_secs(60));
-            self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout }).expect("the GPU answers");
+            self.gpu.device.poll(horizon_gpu::PollType::Wait { submission_index: None, timeout }).expect("the GPU answers");
         }
 
-        fn read<T: bytemuck::Pod>(&self, buffer: &wgpu::Buffer, first: u32, count: usize) -> Vec<T> {
+        fn read<T: bytemuck::Pod>(&self, buffer: &horizon_gpu::Buffer, first: u32, count: usize) -> Vec<T> {
             let bytes = (count * size_of::<T>()) as u64;
-            let copy = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            let copy = self.gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: None,
                 size: bytes,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                usage: horizon_gpu::BufferUsages::MAP_READ | horizon_gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(buffer, u64::from(first) * size_of::<T>() as u64, &copy, 0, bytes);
             self.gpu.queue.submit([encoder.finish()]);
-            copy.map_async(wgpu::MapMode::Read, .., Result::unwrap);
+            copy.map_async(horizon_gpu::MapMode::Read, .., Result::unwrap);
             self.wait();
             bytemuck::pod_collect_to_vec(&copy.get_mapped_range(..).unwrap())
         }
@@ -339,7 +339,7 @@ mod on_the_gpu {
     #[ignore = "needs a GPU"]
     fn requested_pages_reach_the_heap_and_the_table() {
         let mut bench = Bench::new(|_| {});
-        let scope = bench.gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = bench.gpu.device.push_error_scope(horizon_gpu::ErrorFilter::Validation);
         let mesh = three_levels();
         for handle in [5, 6] {
             bench.world.meshes.push((MeshHandle(handle), Arc::new(mesh.clone())));

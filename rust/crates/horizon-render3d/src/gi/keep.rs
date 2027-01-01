@@ -73,7 +73,7 @@ fn parts(probes: u32) -> [u64; 3] {
 }
 /// Bytes of a row of the image with the light, which is a multiple of what copies need.
 const ROW: u64 = (COLUMNS * TILE) as u64 * 8;
-const _: () = assert!(ROW.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64));
+const _: () = assert!(ROW.is_multiple_of(horizon_gpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64));
 
 /// Where each line of a probe's light begins in the image.
 fn lines(index: u32) -> impl Iterator<Item = usize> {
@@ -94,8 +94,8 @@ fn runs(from: u32, to: u32, count: u32) -> impl Iterator<Item = (u32, u32)> {
 }
 
 /// Where a probe's light begins in a layer of the image, in texels.
-fn corner(index: u32, layer: u32) -> wgpu::Origin3d {
-    wgpu::Origin3d { x: index % COLUMNS * TILE, y: index / COLUMNS * TILE, z: layer }
+fn corner(index: u32, layer: u32) -> horizon_gpu::Origin3d {
+    horizon_gpu::Origin3d { x: index % COLUMNS * TILE, y: index / COLUMNS * TILE, z: layer }
 }
 
 /// The balls that lamps reach which only one of the lists has. `None` when one of them reaches everything.
@@ -231,7 +231,7 @@ pub struct Saving {
     /// Probes of the whole field, and the parts that their light has.
     probes: u32,
     held: Held,
-    buffer: wgpu::Buffer,
+    buffer: horizon_gpu::Buffer,
     state: Arc<AtomicU8>,
 }
 
@@ -239,27 +239,27 @@ impl Saving {
     pub fn start(gpu: &Gpu, field: &Field, volumes: Vec<Part>) -> Self {
         let probes = field.grids.iter().map(super::Grid::len).sum();
         let [places, sight, light] = parts(probes);
-        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("light on its way to a file"),
             size: places + sight + light * u64::from(field.held.layers()),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: horizon_gpu::BufferUsages::COPY_DST | horizon_gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&field.places, 0, &buffer, 0, places);
         encoder.copy_buffer_to_buffer(&field.sight, 0, &buffer, places, sight);
         let layout =
-            wgpu::TexelCopyBufferLayout { offset: places + sight, bytes_per_row: Some(ROW as u32), rows_per_image: Some((light / ROW) as u32) };
+            horizon_gpu::TexelCopyBufferLayout { offset: places + sight, bytes_per_row: Some(ROW as u32), rows_per_image: Some((light / ROW) as u32) };
         let texture = &field.light.texture;
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout },
+            horizon_gpu::TexelCopyBufferInfo { buffer: &buffer, layout },
             texture.size(),
         );
         gpu.queue.submit([encoder.finish()]);
         let state = Arc::new(AtomicU8::new(WAITS));
         let told = state.clone();
-        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+        buffer.map_async(horizon_gpu::MapMode::Read, .., move |result| {
             told.store(if result.is_ok() { READY } else { FAILED }, Ordering::Release);
         });
         Self { parts: volumes, probes, held: field.held, buffer, state }
@@ -360,9 +360,9 @@ pub fn load(gpu: &Gpu, field: &Field, [first, count]: [u32; 2], file: &[u8], fin
             let tiles = &light[at as usize * LIGHT..][..long as usize * LIGHT];
             let line = |line: usize| tiles.chunks_exact(LIGHT).flat_map(move |tile| tile[line * LINE..][..LINE].iter().copied());
             let image: Vec<u8> = (0..TILE as usize).flat_map(line).collect();
-            let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(long * LINE as u32), rows_per_image: None };
-            let to = wgpu::TexelCopyTextureInfo { origin: corner(first + at, layer), ..field.light.texture.as_image_copy() };
-            let size = wgpu::Extent3d { width: long * TILE, height: TILE, depth_or_array_layers: 1 };
+            let layout = horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(long * LINE as u32), rows_per_image: None };
+            let to = horizon_gpu::TexelCopyTextureInfo { origin: corner(first + at, layer), ..field.light.texture.as_image_copy() };
+            let size = horizon_gpu::Extent3d { width: long * TILE, height: TILE, depth_or_array_layers: 1 };
             gpu.queue.write_texture(to, &image, layout, size);
         }
     }
@@ -388,9 +388,9 @@ pub fn carry(gpu: &Gpu, from: &Field, to: &Field, volumes: &[[u32; 3]]) {
             for part in from.held.all().filter(|part| to.held.has(*part)) {
                 let [old, new] = [from.held, to.held].map(|held| held.layer(part) as u32);
                 encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo { origin: corner(there + at, old), ..from.light.texture.as_image_copy() },
-                    wgpu::TexelCopyTextureInfo { origin: corner(here + at, new), ..to.light.texture.as_image_copy() },
-                    wgpu::Extent3d { width: long * TILE, height: TILE, depth_or_array_layers: 1 },
+                    horizon_gpu::TexelCopyTextureInfo { origin: corner(there + at, old), ..from.light.texture.as_image_copy() },
+                    horizon_gpu::TexelCopyTextureInfo { origin: corner(here + at, new), ..to.light.texture.as_image_copy() },
+                    horizon_gpu::Extent3d { width: long * TILE, height: TILE, depth_or_array_layers: 1 },
                 );
             }
         }

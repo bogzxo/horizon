@@ -12,7 +12,7 @@ pub use crate::assets3d::AssetPath;
 use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
 use crate::graphics::Card;
-use crate::graphics::wgpu::{Backend, DeviceType};
+use crate::graphics::gpu::{Backend, DeviceType};
 use crate::nature::{Happenings, SurfaceType};
 pub use crate::nature::{Path3D, PathCorners3D, River3D, Water3D, WaterShape3D};
 pub use crate::physics3d::{

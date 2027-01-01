@@ -12,7 +12,7 @@ Engineering standards and workflow for the `horizon/rust` workspace. The C# proj
 - `horizon_core::Rect { x, y, width, height }` uses `f32` fields with top-left inclusive and bottom-right exclusive edges (`Rect::new`, `min()`, `max()`, `size()`, `center()`, `right()`, `bottom()`, `contains(Vec2)`, `inset(Insets)`, `intersection(Rect) -> Option<Rect>`).
 - `Insets { left, top, right, bottom }` provides `Insets::all(v)` and `Insets::symmetric(h, v)`.
 - `Color { r, g, b, a }` stores normalized straight-alpha `f32` channels (`Color::rgba`, `rgb8`, `rgba8`, `to_rgba8()`, `from_hex`, `WHITE`, `BLACK`, `TRANSPARENT`).
-- Rendering targets WebGPU and WGSL with a `0` to `1` depth range, avoiding native-only extensions in browser-reachable code.
+- Render through Horizon GPU. Desktop drivers target DX12, Vulkan and Metal. Browser builds use WebGPU. Shared WGSL shaders use a `0` to `1` depth range. Keep native calls in the native backend and its private drivers.
 - `unsafe_code` is forbidden by default except in explicitly designated modules.
 
 ## Unsafe code

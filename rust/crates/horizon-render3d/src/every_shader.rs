@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use wgpu::naga::{self, Binding, ScalarKind, ShaderStage, TypeInner};
+use horizon_gpu::naga::{self, Binding, ScalarKind, ShaderStage, TypeInner};
 
 use crate::frame::pass_table;
 use crate::pass::PassDesc;
@@ -28,7 +28,7 @@ struct Job {
 /// What a fragment shader writes to.
 #[derive(Clone, Default)]
 struct Targets {
-    formats: Vec<Option<wgpu::TextureFormat>>,
+    formats: Vec<Option<horizon_gpu::TextureFormat>>,
     /// Both colours go to one target, and the second one says how much of what was there is left.
     two_colors: bool,
 }
@@ -48,7 +48,7 @@ impl Targets {
                 TypeInner::Vector { size, scalar } => (scalar.kind, size as u8),
                 ref other => panic!("{}: {other:?} isn't a color", entry.name),
             };
-            use wgpu::TextureFormat::*;
+            use horizon_gpu::TextureFormat::*;
             let format = match (kind, count) {
                 (ScalarKind::Float, 1) => R16Float,
                 (ScalarKind::Float, 2) => Rg16Float,
@@ -120,7 +120,7 @@ impl Job {
     /// Nothing runs here, so it doesn't matter which loops are known to end.
     fn refused(&self, gpu: &Gpu, own: bool) -> Option<String> {
         let device = &gpu.device;
-        let scopes = [wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::Validation].map(|filter| device.push_error_scope(filter));
+        let scopes = [horizon_gpu::ErrorFilter::Internal, horizon_gpu::ErrorFilter::Validation].map(|filter| device.push_error_scope(filter));
         let layouts = self.pass.bind_group_layouts(device);
         let layout = self.pass.pipeline_layout(device, &layouts);
         let module = match own {
@@ -128,19 +128,19 @@ impl Job {
             false => device.create_shader_module(self.pass.module()),
         };
         let constants: Vec<_> = self.constants.iter().map(|(name, value)| (name.as_str(), *value)).collect();
-        let options = || wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
+        let options = || horizon_gpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
         let at = |stage: ShaderStage| self.entries.iter().find(|(other, _)| *other == stage).map(|(_, name)| *name);
         let blend = self.targets.two_colors.then(|| {
-            let part = wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Src1,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc1,
-                operation: wgpu::BlendOperation::Add,
+            let part = horizon_gpu::BlendComponent {
+                src_factor: horizon_gpu::BlendFactor::Src1,
+                dst_factor: horizon_gpu::BlendFactor::OneMinusSrc1,
+                operation: horizon_gpu::BlendOperation::Add,
             };
-            wgpu::BlendState { color: part, alpha: part }
+            horizon_gpu::BlendState { color: part, alpha: part }
         });
-        let target = |format| wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL };
+        let target = |format| horizon_gpu::ColorTargetState { format, blend, write_mask: horizon_gpu::ColorWrites::ALL };
         let targets: Vec<_> = self.targets.formats.iter().map(|format| format.map(target)).collect();
-        let fragment = at(ShaderStage::Fragment).map(|name| wgpu::FragmentState {
+        let fragment = at(ShaderStage::Fragment).map(|name| horizon_gpu::FragmentState {
             module: &module,
             entry_point: Some(name),
             compilation_options: options(),
@@ -148,7 +148,7 @@ impl Job {
         });
         // No pipeline store, as what lies in there was compiled by somebody else.
         if let Some(name) = at(ShaderStage::Compute) {
-            let _ = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let _ = device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout: Some(&layout),
                 module: &module,
@@ -157,10 +157,10 @@ impl Job {
                 cache: None,
             });
         } else if let Some(name) = at(ShaderStage::Vertex) {
-            let _ = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            let _ = device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some(name),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some(name), compilation_options: options(), buffers: &[] },
+                vertex: horizon_gpu::VertexState { module: &module, entry_point: Some(name), compilation_options: options(), buffers: &[] },
                 primitive: Default::default(),
                 depth_stencil: Some(depth_state()),
                 multisample: Default::default(),
@@ -170,11 +170,11 @@ impl Job {
             });
         } else {
             let task = at(ShaderStage::Task);
-            let _ = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            let _ = device.create_mesh_pipeline(&horizon_gpu::MeshPipelineDescriptor {
                 label: at(ShaderStage::Mesh),
                 layout: Some(&layout),
-                task: task.map(|name| wgpu::TaskState { module: &module, entry_point: Some(name), compilation_options: options() }),
-                mesh: wgpu::MeshState { module: &module, entry_point: at(ShaderStage::Mesh), compilation_options: options() },
+                task: task.map(|name| horizon_gpu::TaskState { module: &module, entry_point: Some(name), compilation_options: options() }),
+                mesh: horizon_gpu::MeshState { module: &module, entry_point: at(ShaderStage::Mesh), compilation_options: options() },
                 primitive: Default::default(),
                 depth_stencil: Some(depth_state()),
                 multisample: Default::default(),

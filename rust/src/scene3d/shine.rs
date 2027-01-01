@@ -116,11 +116,11 @@ fn finish_on(
     light
 }
 
-fn card(instance: &wgpu::Instance) -> Result<GraphicsDevice, String> {
+fn card(instance: &horizon_gpu::Instance) -> Result<GraphicsDevice, String> {
     let found = pollster::block_on(GraphicsDevice::request_3d(instance, None));
     let (device, _) = found.map_err(|why| format!("there is no graphics card for it: {why}"))?;
     let info = device.adapter.get_info();
-    if info.device_type == wgpu::DeviceType::Cpu {
+    if info.device_type == horizon_gpu::DeviceType::Cpu {
         // It would take days.
         return Err(format!("no graphics card for light baking, only {}", info.name));
     }
@@ -153,7 +153,7 @@ fn finish(
         let mut encoder = device.encoder("light");
         renderer.draw(&mut encoder, &frame);
         device.submit(encoder);
-        device.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|why| format!("the graphics card stopped: {why}"))?;
+        device.device.poll(horizon_gpu::PollType::wait_indefinitely()).map_err(|why| format!("the graphics card stopped: {why}"))?;
         let stats = renderer.render().stats();
         let (share, kept) = renderer.render().light_progress();
         if extractor.waits_for_heights() {
@@ -252,12 +252,12 @@ entity Room {
         assert_eq!(light.unlit, [("Room.scene.hor".to_owned(), "there is no graphics card".to_owned())]);
     }
 
-    fn vulkan() -> wgpu::Instance {
-        GraphicsDevice::instance_3d_on(if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN })
+    fn vulkan() -> horizon_gpu::Instance {
+        GraphicsDevice::instance_3d_on(if cfg!(target_os = "macos") { horizon_gpu::Backends::METAL } else { horizon_gpu::Backends::VULKAN })
     }
 
     /// Faces of light probes that a game draws in so many frames, in which its flame flickers and sways.
-    fn faces_of_a_game(folder: &Folder, instance: &wgpu::Instance, frames: u32) -> u32 {
+    fn faces_of_a_game(folder: &Folder, instance: &horizon_gpu::Instance, frames: u32) -> u32 {
         let device = card(instance).unwrap();
         let (mut extractor, mut renderer) = (Extractor3D::default(), SceneRenderer3D::on(&device));
         extractor.set_library(Some(&Meshes3D::new(folder.service())));
@@ -277,7 +277,7 @@ entity Room {
             let mut encoder = device.encoder("a game");
             renderer.draw(&mut encoder, &frame);
             device.submit(encoder);
-            device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
             faces += renderer.render().stats().light_probe_faces;
             drawn += u32::from(!extractor.is_loading());
         }
@@ -301,7 +301,7 @@ entity Room {
             let mut encoder = self.device.encoder("an editor");
             self.renderer.draw(&mut encoder, &frame);
             self.device.submit(encoder);
-            self.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            self.device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
             self.renderer.render().stats().light_probe_faces
         }
 

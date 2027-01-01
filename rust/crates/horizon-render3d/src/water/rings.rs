@@ -71,16 +71,16 @@ impl Rings {
         found
     }
 
-    pub fn write(&mut self, gpu: &Gpu, texture: &wgpu::Texture, patches: &[Patch], camera: Vec3) {
+    pub fn write(&mut self, gpu: &Gpu, texture: &horizon_gpu::Texture, patches: &[Patch], camera: Vec3) {
         let side = RIPPLE_SIDE as u32;
         for (slot, heights) in self.changes(patches, camera) {
             let texels: Vec<u16> = heights.iter().map(|height| f16::from_f32(*height).to_bits()).collect();
             let (x, y) = (slot as u32 % TILES as u32 * side, slot as u32 / TILES as u32 * side);
             gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                horizon_gpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: horizon_gpu::Origin3d { x, y, z: 0 }, aspect: horizon_gpu::TextureAspect::All },
                 bytemuck::cast_slice(&texels),
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 2), rows_per_image: Some(side) },
-                wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+                horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 2), rows_per_image: Some(side) },
+                horizon_gpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
             );
         }
     }

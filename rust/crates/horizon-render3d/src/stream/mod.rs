@@ -214,7 +214,7 @@ pub struct Stream {
     /// As if [`HEAP_AHEAD`](crate::trial::HEAP_AHEAD) were on, for tests.
     pub(crate) ahead: bool,
     /// The larger geometry heap that another thread makes, and its pages.
-    larger: Option<(u32, mpsc::Receiver<wgpu::Buffer>)>,
+    larger: Option<(u32, mpsc::Receiver<horizon_gpu::Buffer>)>,
     /// Pages that may go to the GPU in this frame.
     uploads: usize,
     /// Made with the first frame, when the size of the heap is known.
@@ -932,13 +932,13 @@ fn apply(gpu: &Gpu, scene: &SceneResources, reader: &mut Reader, table: &mut Tab
     }
 }
 
-fn write_items<T: bytemuck::NoUninit>(gpu: &Gpu, buffer: &wgpu::Buffer, first: u32, items: &[T]) {
+fn write_items<T: bytemuck::NoUninit>(gpu: &Gpu, buffer: &horizon_gpu::Buffer, first: u32, items: &[T]) {
     gpu.queue.write_buffer(buffer, u64::from(first) * size_of::<T>() as u64, bytemuck::cast_slice(items));
 }
 
 /// Doubles a buffer until it has room for `needed` items, and keeps what is in it. Returns whether the
 /// buffer is another one now.
-fn grow(gpu: &Gpu, buffer: &mut wgpu::Buffer, label: &str, size: usize, capacity: &mut u32, needed: u32) -> bool {
+fn grow(gpu: &Gpu, buffer: &mut horizon_gpu::Buffer, label: &str, size: usize, capacity: &mut u32, needed: u32) -> bool {
     if needed <= *capacity {
         return false;
     }
@@ -955,13 +955,13 @@ fn grow(gpu: &Gpu, buffer: &mut wgpu::Buffer, label: &str, size: usize, capacity
 }
 
 /// Replaces a buffer by a larger one and keeps what is in it.
-fn resize(gpu: &Gpu, buffer: &mut wgpu::Buffer, label: &str, size: usize, old: u32, new: u32) {
+fn resize(gpu: &Gpu, buffer: &mut horizon_gpu::Buffer, label: &str, size: usize, old: u32, new: u32) {
     let larger = storage_buffer(gpu, label, u64::from(new) * size as u64);
     exchange(gpu, buffer, larger, u64::from(old) * size as u64);
 }
 
 /// Puts a larger buffer in the place of one, with the first `bytes` of it.
-fn exchange(gpu: &Gpu, buffer: &mut wgpu::Buffer, larger: wgpu::Buffer, bytes: u64) {
+fn exchange(gpu: &Gpu, buffer: &mut horizon_gpu::Buffer, larger: horizon_gpu::Buffer, bytes: u64) {
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     encoder.copy_buffer_to_buffer(buffer, 0, &larger, 0, bytes);
     // Writes to the old buffer that are still in the queue go before this.

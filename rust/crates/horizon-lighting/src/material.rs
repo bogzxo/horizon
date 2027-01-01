@@ -20,14 +20,14 @@
 use glam::{Vec2, Vec3};
 
 /// The format of the material texture. Linear: the channels are numbers, not colours.
-pub const MATERIAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const MATERIAL_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rgba8Unorm;
 
 /// What the material texture is cleared to: not shiny, open (`packOcclusion(1.0)`), nothing
 /// that lights its surroundings, fully covered.
 pub const MATERIAL_CLEAR: [f32; 4] = [0.0, 0.4, 0.0, 1.0];
 
-/// The same as a `wgpu::Color`, for the clear of a render pass.
-pub const MATERIAL_CLEAR_COLOR: wgpu::Color = wgpu::Color {
+/// The same as a `horizon_gpu::Color`, for the clear of a render pass.
+pub const MATERIAL_CLEAR_COLOR: horizon_gpu::Color = horizon_gpu::Color {
     r: 0.0,
     g: 0.4,
     b: 0.0,

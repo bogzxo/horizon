@@ -17,7 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, Vec4, Vec4Swizzles};
 use horizon_core::log_warning;
 use horizon_nanite::gpu::GpuView;
-use wgpu::{BindGroupLayoutEntry, ShaderStages};
+use horizon_gpu::{BindGroupLayoutEntry, ShaderStages};
 
 use crate::api::{Camera, Projection3D, RenderWorld3D};
 use crate::at_once::{array_at_once, join};
@@ -45,7 +45,7 @@ const GRASS: &str = include_str!("grass.wgsl");
 const GROUND_SHADER: &str = include_str!("ground_once.wgsl");
 const TWO_COLORS_ON: &str = "enable dual_source_blending;\n";
 /// What a device needs for `GROUND_ONCE` and `WET_GROUND_ONCE`.
-const TWO_COLORS: wgpu::Features = wgpu::Features::DUAL_SOURCE_BLENDING;
+const TWO_COLORS: horizon_gpu::Features = horizon_gpu::Features::DUAL_SOURCE_BLENDING;
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -126,7 +126,7 @@ pub const PASSES: &[PassDesc] = &[
             storage(2, F),
             texture_depth(6, F),
             storage(7, F),
-            storage_texture(17, F, wgpu::StorageTextureAccess::WriteOnly, GB_PARAMS_FORMAT),
+            storage_texture(17, F, horizon_gpu::StorageTextureAccess::WriteOnly, GB_PARAMS_FORMAT),
         ]],
     },
     // The same for wet grass, only made once something is wet. They read the map of what is under a roof.
@@ -187,7 +187,7 @@ pub const PASSES: &[PassDesc] = &[
             texture_depth(6, F),
             storage(7, F),
             texture_load(10, F),
-            storage_texture(17, F, wgpu::StorageTextureAccess::WriteOnly, GB_PARAMS_FORMAT),
+            storage_texture(17, F, horizon_gpu::StorageTextureAccess::WriteOnly, GB_PARAMS_FORMAT),
         ]],
     },
 ];
@@ -771,38 +771,38 @@ impl GpuField {
 struct Brushes {
     /// `DRY` or `WET`, and the layouts of the first group of each.
     passes: [usize; 5],
-    layouts: [Vec<wgpu::BindGroupLayout>; 5],
-    keep: wgpu::ComputePipeline,
-    cover: [wgpu::RenderPipeline; 2],
+    layouts: [Vec<horizon_gpu::BindGroupLayout>; 5],
+    keep: horizon_gpu::ComputePipeline,
+    cover: [horizon_gpu::RenderPipeline; 2],
     /// Both of `cover` in one, if the card can.
-    ground: Option<wgpu::RenderPipeline>,
+    ground: Option<horizon_gpu::RenderPipeline>,
     /// Two triangles per tuft beyond the individual blades.
-    tufts: wgpu::RenderPipeline,
+    tufts: horizon_gpu::RenderPipeline,
     /// By detail.
-    draw: [wgpu::RenderPipeline; 3],
-    kept: [wgpu::RenderPipeline; 3],
+    draw: [horizon_gpu::RenderPipeline; 3],
+    kept: [horizon_gpu::RenderPipeline; 3],
 }
 
 /// Made with the first grass, so a world without any pays nothing.
 struct Kit {
     /// Of `pick` and `earths`, by group.
-    layouts: [Vec<wgpu::BindGroupLayout>; 2],
-    pick: wgpu::ComputePipeline,
-    earths: wgpu::ComputePipeline,
+    layouts: [Vec<horizon_gpu::BindGroupLayout>; 2],
+    pick: horizon_gpu::ComputePipeline,
+    earths: horizon_gpu::ComputePipeline,
     dry: Brushes,
-    corners: wgpu::Buffer,
+    corners: horizon_gpu::Buffer,
     /// The arguments of nothing, copied before anything is counted, see `nothing`.
-    nothing: wgpu::Buffer,
+    nothing: horizon_gpu::Buffer,
     /// The number of each detail with one of `RINGS`, `APART` from each other.
-    details: wgpu::Buffer,
+    details: horizon_gpu::Buffer,
 }
 
 /// The list of all blades that are kept, for one view after the other.
 struct Pool {
-    blades: wgpu::Buffer,
+    blades: horizon_gpu::Buffer,
     /// How many it has room for.
     room: u32,
-    taken: wgpu::Buffer,
+    taken: horizon_gpu::Buffer,
 }
 
 /// What a field needs to have its blades kept.
@@ -810,23 +810,23 @@ struct Keep {
     /// [`Pool::room`] of the pool it was made for. A pool only ever becomes larger.
     room: u32,
     /// Arguments of the draws of three details, and of three for the bundles that found no room.
-    draws: wgpu::Buffer,
+    draws: horizon_gpu::Buffer,
     /// The bundles of these draws.
-    lists: wgpu::Buffer,
+    lists: horizon_gpu::Buffer,
 }
 
 /// What a field gives to the [`Brushes`] that draw it.
 struct Groups {
-    draw: wgpu::BindGroup,
-    cover: wgpu::BindGroup,
-    ground: Option<wgpu::BindGroup>,
+    draw: horizon_gpu::BindGroup,
+    cover: horizon_gpu::BindGroup,
+    ground: Option<horizon_gpu::BindGroup>,
     kept: Option<KeptGroups>,
 }
 
 struct KeptGroups {
-    find: wgpu::BindGroup,
-    draw: wgpu::BindGroup,
-    left: wgpu::BindGroup,
+    find: horizon_gpu::BindGroup,
+    draw: horizon_gpu::BindGroup,
+    left: horizon_gpu::BindGroup,
 }
 
 /// A field in a view.
@@ -837,19 +837,19 @@ struct Patch {
     samples: Arc<[u32]>,
     under: Arc<[u8]>,
     /// The samples, and behind them what is under them.
-    land: wgpu::Buffer,
+    land: horizon_gpu::Buffer,
     earths: Arc<[Earth]>,
-    list: wgpu::Buffer,
+    list: horizon_gpu::Buffer,
     /// [`GrassField::rooms`] of its bundles.
     rooms: [u32; 4],
-    look: wgpu::BindGroup,
+    look: horizon_gpu::BindGroup,
     uniform: Input,
     /// The colours under it.
-    colors: wgpu::Buffer,
+    colors: horizon_gpu::Buffer,
     /// How many bundles each detail has, as the arguments of three draws or of three dispatches.
-    draws: wgpu::Buffer,
-    bundles: wgpu::Buffer,
-    pick: wgpu::BindGroup,
+    draws: horizon_gpu::Buffer,
+    bundles: horizon_gpu::Buffer,
+    pick: horizon_gpu::BindGroup,
     /// None in frames in which no blade is kept.
     keep: Option<Keep>,
     /// Those of dry grass have no number. Those of wet grass have the generation of the scene, whose map of what is under a roof
@@ -862,7 +862,7 @@ pub struct Grass {
     kit: Late<Kit>,
     wet: Late<Brushes>,
     /// The materials and their pictures, for the generations of the scene and of the maps.
-    materials: Option<([u64; 2], [wgpu::BindGroup; 2])>,
+    materials: Option<([u64; 2], [horizon_gpu::BindGroup; 2])>,
     /// By view, and then by field. A field that is out of reach has none.
     views: Vec<Vec<Option<Patch>>>,
     pool: Option<Pool>,
@@ -876,13 +876,13 @@ pub struct Grass {
 impl Grass {
     /// The arguments of the draws of every field in a view: five words for each, of which the second is how many bundles of at the
     /// most [`BLADES`] it has in view.
-    pub fn draws(&self, view: usize) -> impl Iterator<Item = &wgpu::Buffer> {
+    pub fn draws(&self, view: usize) -> impl Iterator<Item = &horizon_gpu::Buffer> {
         self.views.get(view).into_iter().flatten().flatten().map(|patch| patch.keep.as_ref().map_or(&patch.draws, |keep| &keep.draws))
     }
 }
 
-fn compute_of(gpu: &Gpu, module: &wgpu::ShaderModule, pass: &PassDesc, layouts: &[wgpu::BindGroupLayout]) -> wgpu::ComputePipeline {
-    gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+fn compute_of(gpu: &Gpu, module: &horizon_gpu::ShaderModule, pass: &PassDesc, layouts: &[horizon_gpu::BindGroupLayout]) -> horizon_gpu::ComputePipeline {
+    gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
         label: Some(pass.entry),
         layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
         module,
@@ -897,19 +897,19 @@ impl Brushes {
         Self::new(gpu, &gpu.device.create_shader_module(PASSES[WET[0]].module()), WET)
     }
 
-    fn new(gpu: &Gpu, module: &wgpu::ShaderModule, passes: [usize; 5]) -> Self {
+    fn new(gpu: &Gpu, module: &horizon_gpu::ShaderModule, passes: [usize; 5]) -> Self {
         let layouts = passes.map(|at| PASSES[at].bind_group_layouts(&gpu.device));
         let [blades, below, keep, kept, ground] = std::array::from_fn(|at| (&PASSES[passes[at]], &layouts[at]));
-        let layout = |(pass, own): (&PassDesc, &Vec<wgpu::BindGroupLayout>)| pass.pipeline_layout(&gpu.device, own);
-        let draw = |of: (&PassDesc, &Vec<wgpu::BindGroupLayout>), detail: usize| {
+        let layout = |(pass, own): (&PassDesc, &Vec<horizon_gpu::BindGroupLayout>)| pass.pipeline_layout(&gpu.device, own);
+        let draw = |of: (&PassDesc, &Vec<horizon_gpu::BindGroupLayout>), detail: usize| {
             let (pass, detail) = (of.0, detail as f64);
             let constants = &[("DETAIL", detail)];
-            let options = || wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+            let options = || horizon_gpu::PipelineCompilationOptions { constants, ..Default::default() };
             let targets = [GB_COLOR_FORMAT, GB_NORMAL_FORMAT, GB_PARAMS_FORMAT, HDR_FORMAT, MOTION_FORMAT];
-            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&layout(of)),
-                vertex: wgpu::VertexState {
+                vertex: horizon_gpu::VertexState {
                     module,
                     entry_point: Some(pass.entry),
                     compilation_options: options(),
@@ -918,7 +918,7 @@ impl Brushes {
                 primitive: Default::default(),
                 depth_stencil: Some(crate::raster::hardware::depth_state()),
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(horizon_gpu::FragmentState {
                     module,
                     entry_point: Some(pass.also[0]),
                     compilation_options: options(),
@@ -931,18 +931,18 @@ impl Brushes {
         let cover = |at: usize| {
             let part = at as f64;
             let constants = &[("PART", part)];
-            let options = || wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+            let options = || horizon_gpu::PipelineCompilationOptions { constants, ..Default::default() };
             let (colour, params) = match part {
-                0.0 => (wgpu::ColorWrites::COLOR, wgpu::ColorWrites::empty()),
-                _ => (wgpu::ColorWrites::ALPHA, wgpu::ColorWrites::ALL),
+                0.0 => (horizon_gpu::ColorWrites::COLOR, horizon_gpu::ColorWrites::empty()),
+                _ => (horizon_gpu::ColorWrites::ALPHA, horizon_gpu::ColorWrites::ALL),
             };
-            let blend = (part == 0.0).then_some(wgpu::BlendState::ALPHA_BLENDING);
-            let colour = wgpu::ColorTargetState { format: GB_COLOR_FORMAT, blend, write_mask: colour };
-            let params = wgpu::ColorTargetState { format: GB_PARAMS_FORMAT, blend: None, write_mask: params };
-            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            let blend = (part == 0.0).then_some(horizon_gpu::BlendState::ALPHA_BLENDING);
+            let colour = horizon_gpu::ColorTargetState { format: GB_COLOR_FORMAT, blend, write_mask: colour };
+            let params = horizon_gpu::ColorTargetState { format: GB_PARAMS_FORMAT, blend: None, write_mask: params };
+            gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some(below.0.entry),
                 layout: Some(&layout(below)),
-                vertex: wgpu::VertexState {
+                vertex: horizon_gpu::VertexState {
                     module,
                     entry_point: Some(below.0.entry),
                     compilation_options: options(),
@@ -951,7 +951,7 @@ impl Brushes {
                 primitive: Default::default(),
                 depth_stencil: None,
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(horizon_gpu::FragmentState {
                     module,
                     entry_point: Some(below.0.also[0]),
                     compilation_options: options(),
@@ -965,7 +965,7 @@ impl Brushes {
         let draws = || array_at_once(|at| if at < 4 { draw(blades, at) } else { draw(kept, at - 4) });
         let ((keep, draws), (cover, ground)) =
             join(|| join(|| compute_of(gpu, module, keep.0, keep.1), draws), || join(|| array_at_once(cover), once));
-        let [near, middle, far, tufts, kept @ ..]: [wgpu::RenderPipeline; 7] = draws;
+        let [near, middle, far, tufts, kept @ ..]: [horizon_gpu::RenderPipeline; 7] = draws;
         Self { passes, layouts, keep, cover, ground, draw: [near, middle, far], kept, tufts }
     }
 
@@ -975,20 +975,20 @@ impl Brushes {
         ctx: &FrameContext<'_>,
         patch: &Patch,
         pool: Option<&Pool>,
-        details: wgpu::BindingResource<'_>,
-        map: Option<&wgpu::TextureView>,
+        details: horizon_gpu::BindingResource<'_>,
+        map: Option<&horizon_gpu::TextureView>,
     ) -> Groups {
         let t = &*ctx.targets;
         let [view, given] = [(0, t.uniform.as_entire_binding()), (1, patch.uniform.binding())];
         let [land, colors] = [(2, patch.land.as_entire_binding()), (7, patch.colors.as_entire_binding())];
         let bundles = (5, patch.bundles.as_entire_binding());
-        let depth = (6, wgpu::BindingResource::TextureView(&t.depth.view));
-        let params = (17, wgpu::BindingResource::TextureView(&t.gb_params.view));
-        let map = map.map(|map| (10, wgpu::BindingResource::TextureView(map)));
-        let plain = |at: usize, entries: &[(u32, wgpu::BindingResource<'_>)]| {
+        let depth = (6, horizon_gpu::BindingResource::TextureView(&t.depth.view));
+        let params = (17, horizon_gpu::BindingResource::TextureView(&t.gb_params.view));
+        let map = map.map(|map| (10, horizon_gpu::BindingResource::TextureView(map)));
+        let plain = |at: usize, entries: &[(u32, horizon_gpu::BindingResource<'_>)]| {
             bind(ctx.gpu, PASSES[self.passes[at]].entry, &self.layouts[at][0], entries)
         };
-        let group = |at: usize, entries: &[(u32, wgpu::BindingResource<'_>)]| {
+        let group = |at: usize, entries: &[(u32, horizon_gpu::BindingResource<'_>)]| {
             let entries: Vec<_> = entries.iter().cloned().chain(map.clone()).collect();
             plain(at, &entries)
         };
@@ -1041,10 +1041,10 @@ impl Kit {
         for (at, [from, to]) in (0u32..).zip(RINGS) {
             gpu.queue.write_buffer(&details, u64::from(at) * APART, bytemuck::bytes_of(&[at, from, to, 0]));
         }
-        let indices = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let indices = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("corners of grass"),
             size: size_of_val(&corners[..]) as u64,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::INDEX | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         gpu.queue.write_buffer(&indices, 0, bytemuck::cast_slice(&corners));
@@ -1052,7 +1052,7 @@ impl Kit {
     }
 
     fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField, rooms: [u32; 4]) -> Patch {
-        use wgpu::BufferUsages as U;
+        use horizon_gpu::BufferUsages as U;
         let gpu = ctx.gpu;
         let known = field.known();
         let buffer = storage_buffer(gpu, "land with grass", field.samples.len() as u64 * 4 + field.under.len().next_multiple_of(4) as u64);
@@ -1061,7 +1061,7 @@ impl Kit {
         gpu.queue.write_buffer(&list, 0, bytemuck::cast_slice(known));
         let under = storage_buffer(gpu, "colours under grass", known.len().max(1) as u64 * 16);
         let uniform = Input::of::<GpuField>(gpu);
-        let draws = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let draws = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("grass draws"),
             size: DRAW_SIZE * 3,
             usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
@@ -1100,15 +1100,15 @@ impl Kit {
     }
 
     /// One of `details`, which one is said with the group.
-    fn detail(&self) -> wgpu::BindingResource<'_> {
-        wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.details, offset: 0, size: std::num::NonZeroU64::new(16) })
+    fn detail(&self) -> horizon_gpu::BindingResource<'_> {
+        horizon_gpu::BindingResource::Buffer(horizon_gpu::BufferBinding { buffer: &self.details, offset: 0, size: std::num::NonZeroU64::new(16) })
     }
 }
 
 /// What keeps the blades of a field in a pool.
 fn keep(gpu: &Gpu, patch: &Patch, pool: &Pool) -> Keep {
-    use wgpu::BufferUsages as U;
-    let draws = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    use horizon_gpu::BufferUsages as U;
+    let draws = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
         label: Some("draws of kept grass"),
         size: DRAW_SIZE * 6,
         usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
@@ -1118,26 +1118,26 @@ fn keep(gpu: &Gpu, patch: &Patch, pool: &Pool) -> Keep {
 }
 
 /// Both parts of the ground in one draw, for a device with [`TWO_COLORS`].
-fn ground_once(gpu: &Gpu, pass: &PassDesc, layout: &wgpu::PipelineLayout) -> wgpu::RenderPipeline {
-    use wgpu::{BlendComponent, BlendFactor, BlendOperation};
+fn ground_once(gpu: &Gpu, pass: &PassDesc, layout: &horizon_gpu::PipelineLayout) -> horizon_gpu::RenderPipeline {
+    use horizon_gpu::{BlendComponent, BlendFactor, BlendOperation};
     let module = gpu.device.create_shader_module(pass.module());
     let constants = &[("PART", 2.0)];
-    let options = || wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+    let options = || horizon_gpu::PipelineCompilationOptions { constants, ..Default::default() };
     // What was there is lost by the share that the second colour says, which is another one for the alpha.
     let part = |src_factor, dst_factor| BlendComponent { src_factor, dst_factor, operation: BlendOperation::Add };
-    let blend = wgpu::BlendState {
+    let blend = horizon_gpu::BlendState {
         color: part(BlendFactor::Src1, BlendFactor::OneMinusSrc1),
         alpha: part(BlendFactor::Zero, BlendFactor::OneMinusSrc1Alpha),
     };
-    let color = wgpu::ColorTargetState { format: GB_COLOR_FORMAT, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL };
-    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let color = horizon_gpu::ColorTargetState { format: GB_COLOR_FORMAT, blend: Some(blend), write_mask: horizon_gpu::ColorWrites::ALL };
+    gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
         label: Some(pass.also[0]),
         layout: Some(layout),
-        vertex: wgpu::VertexState { module: &module, entry_point: Some(pass.entry), compilation_options: options(), buffers: &[] },
+        vertex: horizon_gpu::VertexState { module: &module, entry_point: Some(pass.entry), compilation_options: options(), buffers: &[] },
         primitive: Default::default(),
         depth_stencil: None,
         multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(horizon_gpu::FragmentState {
             module: &module,
             entry_point: Some(pass.also[0]),
             compilation_options: options(),
@@ -1184,7 +1184,7 @@ fn blade_strips(corners: &mut Vec<u16>, bends: [u32; 3], shoots: [u32; 3]) -> [s
 }
 
 /// The samples of a field, and behind them what is under them.
-fn write_land(gpu: &Gpu, land: &wgpu::Buffer, field: &GrassField) {
+fn write_land(gpu: &Gpu, land: &horizon_gpu::Buffer, field: &GrassField) {
     gpu.queue.write_buffer(land, 0, bytemuck::cast_slice(&field.samples));
     let behind = field.samples.len() as u64 * 4;
     let (whole, rest) = field.under.as_chunks::<4>();
@@ -1425,14 +1425,14 @@ impl Grass {
 
         let t = &*ctx.targets;
         let load = |view| {
-            let ops = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
-            Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops })
+            let ops = horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store };
+            Some(horizon_gpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops })
         };
         let fields: Vec<_> = drawn.iter().filter(|(.., field)| with_ground(field)).map(|(.., field)| *field).collect();
         let ground = brushes.ground.as_ref().filter(|_| crate::trial::GROUND_ONCE.on() && !overlap(&fields));
         // Before the blades, which have a depth of their own.
         let targets = [&t.gb_color.view, &t.gb_params.view].map(load);
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("ground under grass"),
             color_attachments: &targets[..if ground.is_some() { 1 } else { 2 }],
             ..Default::default()
@@ -1457,17 +1457,17 @@ impl Grass {
             }
         }
         drop(pass);
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("grass"),
             color_attachments: &[&t.gb_color.view, &t.gb_normal.view, &t.gb_params.view, &t.hdr.view, &t.motion.view].map(load),
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
                 view: &t.depth.view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                depth_ops: Some(horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
             ..Default::default()
         });
-        pass.set_index_buffer(kit.corners.slice(..), wgpu::IndexFormat::Uint16);
+        pass.set_index_buffer(kit.corners.slice(..), horizon_gpu::IndexFormat::Uint16);
         for (_, keep, groups) in &kept {
             for (group, pipelines, first) in [(&groups.draw, &brushes.kept, 0), (&groups.left, &brushes.draw, 3)] {
                 pass.set_bind_group(0, group, &[]);

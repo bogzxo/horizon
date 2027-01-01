@@ -7,7 +7,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
 use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView};
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureUsages, TextureViewDimension};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureUsages, TextureViewDimension};
 
 use crate::at_once::at_once;
 use crate::capture::{Capture, FACES, Lit, Studio};
@@ -53,7 +53,7 @@ pub const fn bindings() -> [BindGroupLayoutEntry; 2] {
 const FACE: usize = 0;
 const SHRINK: usize = 1;
 const BLUR: usize = 2;
-const WRITTEN: BindGroupLayoutEntry = storage_texture(3, C, wgpu::StorageTextureAccess::WriteOnly, HDR_FORMAT);
+const WRITTEN: BindGroupLayoutEntry = storage_texture(3, C, horizon_gpu::StorageTextureAccess::WriteOnly, HDR_FORMAT);
 
 const fn pass(entry: &'static str, max_storage: u32, groups: &'static [&'static [BindGroupLayoutEntry]]) -> PassDesc {
     PassDesc { entry, also: &[], kind: PassKind::Compute, max_storage, shader: &[COMMON, TYPES, FILL], groups }
@@ -112,7 +112,7 @@ pub struct GpuBoxes {
 /// What a pass with [`LOOKUP`] binds.
 pub struct Shown {
     uniform: Input,
-    images: wgpu::TextureView,
+    images: horizon_gpu::TextureView,
     /// There are none.
     empty: bool,
 }
@@ -128,25 +128,25 @@ impl Shown {
     }
 }
 
-fn cubes(gpu: &Gpu, label: &str, side: u32, levels: u32, count: u32) -> wgpu::Texture {
-    gpu.device.create_texture(&wgpu::TextureDescriptor {
+fn cubes(gpu: &Gpu, label: &str, side: u32, levels: u32, count: u32) -> horizon_gpu::Texture {
+    gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: count * FACES },
+        size: horizon_gpu::Extent3d { width: side, height: side, depth_or_array_layers: count * FACES },
         mip_level_count: levels,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: horizon_gpu::TextureDimension::D2,
         format: HDR_FORMAT,
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
     })
 }
-fn whole(texture: &wgpu::Texture) -> wgpu::TextureView {
+fn whole(texture: &horizon_gpu::Texture) -> horizon_gpu::TextureView {
     let dimension = Some(TextureViewDimension::CubeArray);
-    texture.create_view(&wgpu::TextureViewDescriptor { dimension, ..Default::default() })
+    texture.create_view(&horizon_gpu::TextureViewDescriptor { dimension, ..Default::default() })
 }
-fn part(texture: &wgpu::Texture, layer: u32, level: u32) -> wgpu::TextureView {
-    texture.create_view(&wgpu::TextureViewDescriptor {
+fn part(texture: &horizon_gpu::Texture, layer: u32, level: u32) -> horizon_gpu::TextureView {
+    texture.create_view(&horizon_gpu::TextureViewDescriptor {
         dimension: Some(TextureViewDimension::D2),
         base_array_layer: layer,
         array_layer_count: Some(1),
@@ -159,17 +159,17 @@ fn part(texture: &wgpu::Texture, layer: u32, level: u32) -> wgpu::TextureView {
 /// The pipelines, which stay when a world without boxes lets go of everything else.
 #[derive(Clone)]
 struct Stages {
-    layouts: Vec<Vec<wgpu::BindGroupLayout>>,
-    pipelines: Vec<wgpu::ComputePipeline>,
+    layouts: Vec<Vec<horizon_gpu::BindGroupLayout>>,
+    pipelines: Vec<horizon_gpu::ComputePipeline>,
 }
 
 struct Kit {
     stages: Stages,
-    sampler: wgpu::Sampler,
+    sampler: horizon_gpu::Sampler,
     /// The picture that is being made, before it is blurred.
-    sharp: wgpu::Texture,
+    sharp: horizon_gpu::Texture,
     /// By level, and in it by face.
-    fills: wgpu::Buffer,
+    fills: horizon_gpu::Buffer,
 }
 
 impl Stages {
@@ -177,11 +177,11 @@ impl Stages {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
         let pipelines = at_once(PASSES.len(), |at| {
             let (pass, layouts) = (&PASSES[at], &layouts[at]);
-            let source = wgpu::ShaderSource::Wgsl(pass.source().into());
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let source = horizon_gpu::ShaderSource::Wgsl(pass.source().into());
+            gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
-                module: &gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source }),
+                module: &gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor { label: Some(pass.entry), source }),
                 entry_point: Some(pass.entry),
                 compilation_options: Default::default(),
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
@@ -210,23 +210,23 @@ impl Kit {
     }
 
     fn fill(&self, level: u32, face: u32) -> BindingResource<'_> {
-        BindingResource::Buffer(wgpu::BufferBinding {
+        BindingResource::Buffer(horizon_gpu::BufferBinding {
             buffer: &self.fills,
             offset: STRIDE * u64::from(level * FACES + face),
             size: std::num::NonZeroU64::new(size_of::<GpuFill>() as u64),
         })
     }
 
-    fn run(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, stage: usize, entries: &[(u32, BindingResource<'_>)], side: u32) {
+    fn run(&self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder, stage: usize, entries: &[(u32, BindingResource<'_>)], side: u32) {
         let group = bind(gpu, PASSES[stage].entry, &self.stages.layouts[stage][0], entries);
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("reflection probe"), timestamp_writes: None });
+        let mut pass = encoder.begin_compute_pass(&horizon_gpu::ComputePassDescriptor { label: Some("reflection probe"), timestamp_writes: None });
         pass.set_pipeline(&self.stages.pipelines[stage]);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(side.div_ceil(8), side.div_ceil(8), 1);
     }
 
     /// The levels of the sharp picture, once it has all its faces.
-    fn shrink(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+    fn shrink(&self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder) {
         for level in 1..LEVELS {
             for face in 0..FACES {
                 let (from, to) = (part(&self.sharp, face, level - 1), part(&self.sharp, face, level));
@@ -236,8 +236,8 @@ impl Kit {
         }
     }
 
-    fn blur(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, images: &wgpu::Texture, layer: u32, level: u32) {
-        let cube = self.sharp.create_view(&wgpu::TextureViewDescriptor {
+    fn blur(&self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder, images: &horizon_gpu::Texture, layer: u32, level: u32) {
+        let cube = self.sharp.create_view(&horizon_gpu::TextureViewDescriptor {
             dimension: Some(TextureViewDimension::Cube),
             ..Default::default()
         });
@@ -255,8 +255,8 @@ impl Kit {
 }
 
 struct Images {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    texture: horizon_gpu::Texture,
+    view: horizon_gpu::TextureView,
     count: u32,
 }
 
@@ -450,9 +450,9 @@ impl Boxes {
         if let Some(old) = &self.images {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             for level in 0..LEVELS {
-                let from = wgpu::TexelCopyTextureInfo { mip_level: level, ..old.texture.as_image_copy() };
-                let to = wgpu::TexelCopyTextureInfo { mip_level: level, ..texture.as_image_copy() };
-                let size = wgpu::Extent3d { width: SIDE >> level, height: SIDE >> level, depth_or_array_layers: old.count * FACES };
+                let from = horizon_gpu::TexelCopyTextureInfo { mip_level: level, ..old.texture.as_image_copy() };
+                let to = horizon_gpu::TexelCopyTextureInfo { mip_level: level, ..texture.as_image_copy() };
+                let size = horizon_gpu::Extent3d { width: SIDE >> level, height: SIDE >> level, depth_or_array_layers: old.count * FACES };
                 encoder.copy_texture_to_texture(from, to, size);
             }
             gpu.queue.submit([encoder.finish()]);
@@ -511,7 +511,7 @@ impl Boxes {
             });
             capture.submit(gpu);
         } else {
-            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("reflection probe") });
+            let mut encoder = gpu.device.create_command_encoder(&horizon_gpu::CommandEncoderDescriptor { label: Some("reflection probe") });
             if step == FACES {
                 kit.shrink(gpu, &mut encoder);
             }

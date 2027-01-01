@@ -251,7 +251,7 @@ impl Studio {
         let mut encoder = self.device.encoder("picture");
         self.renderer.draw(&mut encoder, &frame);
         self.device.submit(encoder);
-        self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
+        self.device.device.poll(horizon_gpu::PollType::wait_indefinitely())?;
         Ok(())
     }
 
@@ -345,20 +345,20 @@ impl Studio {
         Ok(())
     }
 
-    fn texels(&self, texture: &wgpu::Texture, bytes: u32) -> Outcome<Vec<u8>> {
+    fn texels(&self, texture: &horizon_gpu::Texture, bytes: u32) -> Outcome<Vec<u8>> {
         let [width, height] = self.size;
-        let row = (width * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let staging = self.device.device.create_buffer(&wgpu::BufferDescriptor {
+        let row = (width * bytes).next_multiple_of(horizon_gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let staging = self.device.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("picture"),
             size: u64::from(row * height),
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::COPY_SRC | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let mut encoder = self.device.encoder("read back");
-        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+        let layout = horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer: &staging, layout },
+            horizon_gpu::TexelCopyBufferInfo { buffer: &staging, layout },
             texture.size(),
         );
         self.device.submit(encoder);

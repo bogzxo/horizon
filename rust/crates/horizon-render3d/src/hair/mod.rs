@@ -28,7 +28,7 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Vec3};
 use horizon_nanite::gpu::{GpuInstance, GpuView, INSTANCE_VISIBLE};
-use wgpu::{BindGroupLayoutEntry, ShaderStages};
+use horizon_gpu::{BindGroupLayoutEntry, ShaderStages};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use brush::{Brush, Brushes, GuideMap, Picked, Stroke};
@@ -321,10 +321,10 @@ fn seen(world: &RenderWorld3D, hair: &Hair, extent: Extent, view: &View3D, size:
 }
 
 struct Kit {
-    module: wgpu::ShaderModule,
-    layouts: [Vec<wgpu::BindGroupLayout>; 2],
-    pose: wgpu::ComputePipeline,
-    draw: wgpu::RenderPipeline,
+    module: horizon_gpu::ShaderModule,
+    layouts: [Vec<horizon_gpu::BindGroupLayout>; 2],
+    pose: horizon_gpu::ComputePipeline,
+    draw: horizon_gpu::RenderPipeline,
 }
 
 impl Kit {
@@ -334,7 +334,7 @@ impl Kit {
         let store = horizon_graphics::pipeline_store::of(&gpu.device);
         let cache = || store.cache();
         let pose = || {
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(PASSES[POSE].entry),
                 layout: Some(&PASSES[POSE].pipeline_layout(&gpu.device, &layouts[POSE])),
                 module: &module,
@@ -345,19 +345,19 @@ impl Kit {
         };
         let targets = [GB_COLOR_FORMAT, GB_NORMAL_FORMAT, GB_PARAMS_FORMAT, HDR_FORMAT, MOTION_FORMAT];
         let draw = || {
-            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some(PASSES[DRAW].entry),
                 layout: Some(&PASSES[DRAW].pipeline_layout(&gpu.device, &layouts[DRAW])),
-                vertex: wgpu::VertexState {
+                vertex: horizon_gpu::VertexState {
                     module: &module,
                     entry_point: Some(PASSES[DRAW].entry),
                     compilation_options: Default::default(),
                     buffers: &[],
                 },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                primitive: horizon_gpu::PrimitiveState { topology: horizon_gpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
                 depth_stencil: Some(crate::raster::hardware::depth_state()),
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(horizon_gpu::FragmentState {
                     module: &module,
                     entry_point: Some(PASSES[DRAW].also[0]),
                     compilation_options: Default::default(),
@@ -372,30 +372,30 @@ impl Kit {
     }
 }
 
-fn strand_pick_pipeline(gpu: &Gpu, layout: wgpu::BindGroupLayout, module: wgpu::ShaderModule) -> wgpu::RenderPipeline {
+fn strand_pick_pipeline(gpu: &Gpu, layout: horizon_gpu::BindGroupLayout, module: horizon_gpu::ShaderModule) -> horizon_gpu::RenderPipeline {
     let pass = &PASSES[DRAW];
-    let depth = wgpu::DepthStencilState {
+    let depth = horizon_gpu::DepthStencilState {
         depth_write_enabled: Some(false),
-        depth_compare: Some(wgpu::CompareFunction::Equal),
+        depth_compare: Some(horizon_gpu::CompareFunction::Equal),
         ..crate::raster::hardware::depth_state()
     };
-    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
         label: Some("pick a drawn strand"),
         layout: Some(&pass.pipeline_layout(&gpu.device, &[layout])),
-        vertex: wgpu::VertexState {
+        vertex: horizon_gpu::VertexState {
             module: &module,
             entry_point: Some(pass.entry),
             compilation_options: Default::default(),
             buffers: &[],
         },
-        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+        primitive: horizon_gpu::PrimitiveState { topology: horizon_gpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
         depth_stencil: Some(depth),
         multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(horizon_gpu::FragmentState {
             module: &module,
             entry_point: Some(pass.also[1]),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::TextureFormat::Rg32Uint.into())],
+            targets: &[Some(horizon_gpu::TextureFormat::Rg32Uint.into())],
         }),
         multiview_mask: None,
         cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
@@ -404,15 +404,15 @@ fn strand_pick_pipeline(gpu: &Gpu, layout: wgpu::BindGroupLayout, module: wgpu::
 
 /// What moves strands along with their guides. It is only made for hair with a style.
 struct FollowKit {
-    layouts: Vec<wgpu::BindGroupLayout>,
-    follow: wgpu::ComputePipeline,
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
+    follow: horizon_gpu::ComputePipeline,
 }
 
 impl FollowKit {
     fn new(gpu: &Gpu) -> Self {
         let pass = &PASSES[FOLLOW];
         let layouts = pass.bind_group_layouts(&gpu.device);
-        let follow = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let follow = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some(pass.entry),
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
             module: &gpu.device.create_shader_module(pass.module()),
@@ -426,14 +426,14 @@ impl FollowKit {
 
 /// What of a groom only the pass needs that moves its strands.
 struct Follower {
-    given: wgpu::Buffer,
-    follows: wgpu::Buffer,
-    turns: wgpu::Buffer,
+    given: horizon_gpu::Buffer,
+    follows: horizon_gpu::Buffer,
+    turns: horizon_gpu::Buffer,
     /// A word for each point: its normal and the light that arrives there.
-    shades: wgpu::Buffer,
+    shades: horizon_gpu::Buffer,
     /// What is in `shades`.
     shade: Option<Arc<HairShade>>,
-    group: wgpu::BindGroup,
+    group: horizon_gpu::BindGroup,
     /// The last frame in which something changed.
     used: u32,
 }
@@ -454,14 +454,14 @@ fn mark_words(style: &HairStyle) -> impl Iterator<Item = u32> + '_ {
 }
 
 impl Follower {
-    fn new(gpu: &Gpu, kit: &FollowKit, groom: &Groom, words: &[u32], points: &wgpu::Buffer) -> Self {
+    fn new(gpu: &Gpu, kit: &FollowKit, groom: &Groom, words: &[u32], points: &horizon_gpu::Buffer) -> Self {
         let in_file = storage_buffer(gpu, "groom as in its file", size_of_val(words) as u64);
         gpu.queue.write_buffer(&in_file, 0, bytemuck::cast_slice(words));
         let own: Vec<u32> = follow_words(groom).collect();
         let follows = storage_buffer(gpu, "hair: guides of strands", size_of_val(&own[..]) as u64 + u64::from(groom.guides()) * 12);
         gpu.queue.write_buffer(&follows, 0, bytemuck::cast_slice(&own));
         let turns = storage_buffer(gpu, "hair: turns of guides", groom.guide_places.len() as u64 * 32);
-        let given = buffer(gpu, "hair that follows", size_of::<GpuFollow>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let given = buffer(gpu, "hair that follows", size_of::<GpuFollow>() as u64, horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST);
         let shades = storage_buffer(gpu, "hair: normals after a change", groom.places.len() as u64 * 4);
         let all = [&given, &in_file, &follows, &turns, points, &shades];
         let all: Vec<_> = all.iter().enumerate().map(|(at, buffer)| (at as u32, buffer.as_entire_binding())).collect();
@@ -470,7 +470,7 @@ impl Follower {
     }
 
     /// Hands over where the guides are now. They are also written into `points`, where clumps are drawn to them.
-    fn write(&mut self, gpu: &Gpu, groom: &Groom, style: &HairStyle, extent: Extent, points: &wgpu::Buffer) {
+    fn write(&mut self, gpu: &Gpu, groom: &Groom, style: &HairStyle, extent: Extent, points: &horizon_gpu::Buffer) {
         let strand_words = groom.strands() * groom.points * 3;
         let size = extent.high - extent.low;
         let given = GpuFollow {
@@ -515,7 +515,7 @@ struct Uploaded {
     number: u64,
     groom: Arc<Groom>,
     style: Option<Arc<HairStyle>>,
-    points: wgpu::Buffer,
+    points: horizon_gpu::Buffer,
     /// It is given back some time after the last change, because the strands don't need it to be drawn.
     follower: Option<Follower>,
     /// The last frame that drew it.
@@ -544,8 +544,8 @@ struct Figure {
     /// Points there is room for.
     room: u32,
     uniform: Input,
-    pose: [wgpu::BindGroup; 2],
-    draw: wgpu::BindGroup,
+    pose: [horizon_gpu::BindGroup; 2],
+    draw: horizon_gpu::BindGroup,
 }
 
 impl Figure {
@@ -568,7 +568,7 @@ impl Figure {
 #[derive(Default)]
 pub struct Strands {
     kit: Late<Kit>,
-    pick: Late<wgpu::RenderPipeline>,
+    pick: Late<horizon_gpu::RenderPipeline>,
     follow: Late<FollowKit>,
     grooms: Vec<Uploaded>,
     /// How many grooms there have been.
@@ -746,15 +746,15 @@ impl Strands {
         ctx.part("hair: pose");
         let t = &*ctx.targets;
         let load = |view| {
-            let ops = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
-            Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops })
+            let ops = horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store };
+            Some(horizon_gpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops })
         };
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("hair"),
             color_attachments: &[&t.gb_color.view, &t.gb_normal.view, &t.gb_params.view, &t.hdr.view, &t.motion.view].map(load),
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
                 view: &t.depth.view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                depth_ops: Some(horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
             ..Default::default()
@@ -775,20 +775,20 @@ impl Strands {
     }
 }
 
-fn record_picks(ctx: &mut FrameContext<'_>, pipeline: &wgpu::RenderPipeline, figures: &[(&Figure, u32, u32)]) {
+fn record_picks(ctx: &mut FrameContext<'_>, pipeline: &horizon_gpu::RenderPipeline, figures: &[(&Figure, u32, u32)]) {
     let targets = &mut *ctx.targets;
     let ids = targets.strand_ids.get_or_insert_with(|| Target::new(
-        ctx.gpu, "visible strand numbers", targets.size, 1, wgpu::TextureFormat::Rg32Uint, wgpu::TextureUsages::RENDER_ATTACHMENT,
+        ctx.gpu, "visible strand numbers", targets.size, 1, horizon_gpu::TextureFormat::Rg32Uint, horizon_gpu::TextureUsages::RENDER_ATTACHMENT,
     ));
-    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut pass = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
         label: Some("visible strand numbers"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
             view: &ids.view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT), store: horizon_gpu::StoreOp::Store },
         })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+        depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
             view: &targets.depth.view,
             depth_ops: None,
             stencil_ops: None,

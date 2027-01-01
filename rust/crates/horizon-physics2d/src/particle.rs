@@ -1055,14 +1055,14 @@ struct GpuPhysicsParams {
 pub struct GpuPhysicsParticleBridge {
     gpu: std::sync::Arc<horizon_particles::GpuParticleSimulator>,
     renderer: Option<horizon_particles::ParticleRenderer2D>,
-    physics_pipeline: horizon_graphics::wgpu::ComputePipeline,
-    physics_bgl: horizon_graphics::wgpu::BindGroupLayout,
-    physics_params: horizon_graphics::wgpu::Buffer,
-    shapes_buf: horizon_graphics::wgpu::Buffer,
+    physics_pipeline: horizon_graphics::gpu::ComputePipeline,
+    physics_bgl: horizon_graphics::gpu::BindGroupLayout,
+    physics_params: horizon_graphics::gpu::Buffer,
+    shapes_buf: horizon_graphics::gpu::Buffer,
     shapes_cap: usize,
-    segments_buf: horizon_graphics::wgpu::Buffer,
+    segments_buf: horizon_graphics::gpu::Buffer,
     segments_cap: usize,
-    bind_group: Option<horizon_graphics::wgpu::BindGroup>,
+    bind_group: Option<horizon_graphics::gpu::BindGroup>,
     uploaded_static_version: Option<u64>,
     static_gpu_shapes: Vec<GpuPhysicsShape>,
     static_gpu_segments: Vec<[f32; 4]>,
@@ -1076,7 +1076,7 @@ impl GpuPhysicsParticleBridge {
         device: horizon_graphics::GraphicsDevice,
         capacity: u32,
     ) -> Result<Self, horizon_graphics::GraphicsError> {
-        use horizon_graphics::wgpu;
+        use horizon_graphics::gpu;
 
         let gpu = std::sync::Arc::new(horizon_particles::GpuParticleSimulator::new(
             device.clone(),
@@ -1084,14 +1084,14 @@ impl GpuPhysicsParticleBridge {
         )?);
         let shader = device
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("horizon-physics2d-particles"),
-                source: wgpu::ShaderSource::Wgsl(PHYSICS_PARTICLE_WGSL.into()),
+                source: gpu::ShaderSource::Wgsl(PHYSICS_PARTICLE_WGSL.into()),
             });
-        let bgl_entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
+        let bgl_entry = |binding: u32, ty: gpu::BufferBindingType| gpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
+            visibility: gpu::ShaderStages::COMPUTE,
+            ty: gpu::BindingType::Buffer {
                 ty,
                 has_dynamic_offset: false,
                 min_binding_size: None,
@@ -1101,19 +1101,19 @@ impl GpuPhysicsParticleBridge {
         let physics_bgl =
             device
                 .device
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                     label: Some("horizon-physics2d-particles-bgl"),
                     entries: &[
-                        bgl_entry(0, wgpu::BufferBindingType::Uniform),
-                        bgl_entry(1, wgpu::BufferBindingType::Storage { read_only: false }),
-                        bgl_entry(2, wgpu::BufferBindingType::Storage { read_only: false }),
-                        bgl_entry(3, wgpu::BufferBindingType::Storage { read_only: true }),
-                        bgl_entry(4, wgpu::BufferBindingType::Storage { read_only: true }),
+                        bgl_entry(0, gpu::BufferBindingType::Uniform),
+                        bgl_entry(1, gpu::BufferBindingType::Storage { read_only: false }),
+                        bgl_entry(2, gpu::BufferBindingType::Storage { read_only: false }),
+                        bgl_entry(3, gpu::BufferBindingType::Storage { read_only: true }),
+                        bgl_entry(4, gpu::BufferBindingType::Storage { read_only: true }),
                     ],
                 });
         let layout = device
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("horizon-physics2d-particles-pl"),
                 bind_group_layouts: &[Some(&physics_bgl)],
                 immediate_size: 0,
@@ -1121,19 +1121,19 @@ impl GpuPhysicsParticleBridge {
         let physics_pipeline =
             device
                 .device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                .create_compute_pipeline(&gpu::ComputePipelineDescriptor {
                     label: Some("horizon-physics2d-particles-pipeline"),
                     layout: Some(&layout),
                     module: &shader,
                     entry_point: Some("main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    compilation_options: gpu::PipelineCompilationOptions::default(),
                     cache: horizon_graphics::pipeline_store::of(&device.device).cache(),
                 });
 
-        let physics_params = device.device.create_buffer(&wgpu::BufferDescriptor {
+        let physics_params = device.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("horizon-physics2d-particles-params"),
             size: size_of::<GpuPhysicsParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let shapes_cap = 16usize;
@@ -1372,28 +1372,28 @@ impl GpuPhysicsParticleBridge {
             .write_buffer(&self.physics_params, 0, bytemuck::bytes_of(&params));
 
         if resized || self.bind_group.is_none() {
-            use horizon_graphics::wgpu;
-            self.bind_group = Some(device.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            use horizon_graphics::gpu;
+            self.bind_group = Some(device.device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("horizon-physics2d-particles-bg"),
                 layout: &self.physics_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
                         resource: self.physics_params.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
                         resource: self.gpu.pool_buffer().as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 2,
                         resource: self.gpu.instances_buffer().as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 3,
                         resource: self.shapes_buf.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 4,
                         resource: self.segments_buf.as_entire_binding(),
                     },
@@ -1404,7 +1404,7 @@ impl GpuPhysicsParticleBridge {
         let mut encoder = device.encoder("horizon-physics2d-particles");
         {
             let mut pass =
-                encoder.begin_compute_pass(&horizon_graphics::wgpu::ComputePassDescriptor {
+                encoder.begin_compute_pass(&horizon_graphics::gpu::ComputePassDescriptor {
                     label: Some("horizon-physics2d-particles-pass"),
                     timestamp_writes: None,
                 });
@@ -1446,8 +1446,8 @@ impl GpuPhysicsParticleBridge {
     pub fn render_to_view(
         &mut self,
         device: &horizon_graphics::GraphicsDevice,
-        view: &horizon_graphics::wgpu::TextureView,
-        format: horizon_graphics::wgpu::TextureFormat,
+        view: &horizon_graphics::gpu::TextureView,
+        format: horizon_graphics::gpu::TextureFormat,
         extent: [u32; 2],
         scale: f32,
         transform: glam::Affine2,
@@ -1475,8 +1475,8 @@ impl GpuPhysicsParticleBridge {
     pub fn render_batch(
         &mut self,
         device: &horizon_graphics::GraphicsDevice,
-        view: &horizon_graphics::wgpu::TextureView,
-        format: horizon_graphics::wgpu::TextureFormat,
+        view: &horizon_graphics::gpu::TextureView,
+        format: horizon_graphics::gpu::TextureFormat,
         extent: [u32; 2],
         scale: f32,
         sources: &[horizon_particles::ParticleBatchItem<'_>],
@@ -1508,18 +1508,18 @@ fn create_storage_buf(
     device: &horizon_graphics::GraphicsDevice,
     label: &str,
     bytes: usize,
-) -> Result<horizon_graphics::wgpu::Buffer, horizon_graphics::GraphicsError> {
+) -> Result<horizon_graphics::gpu::Buffer, horizon_graphics::GraphicsError> {
     let bytes = (bytes as u64).max(16);
     if bytes > device.device.limits().max_buffer_size {
         return Err(horizon_graphics::GraphicsError::BufferSize { bytes });
     }
     Ok(device
         .device
-        .create_buffer(&horizon_graphics::wgpu::BufferDescriptor {
+        .create_buffer(&horizon_graphics::gpu::BufferDescriptor {
             label: Some(label),
             size: bytes,
-            usage: horizon_graphics::wgpu::BufferUsages::STORAGE
-                | horizon_graphics::wgpu::BufferUsages::COPY_DST,
+            usage: horizon_graphics::gpu::BufferUsages::STORAGE
+                | horizon_graphics::gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         }))
 }

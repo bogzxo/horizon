@@ -13,9 +13,9 @@ use super::{GraphicsDevice, GraphicsError, RenderTarget};
 
 /// WebGPU requires `bytes_per_row` for texture-to-buffer copies to be a multiple of this many
 /// bytes.
-pub(crate) const ROW_ALIGNMENT: u64 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64;
+pub(crate) const ROW_ALIGNMENT: u64 = horizon_gpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64;
 /// WebGPU requires buffer copy offsets and sizes to be multiples of this many bytes.
-pub(crate) const BUFFER_ALIGNMENT: u64 = wgpu::COPY_BUFFER_ALIGNMENT as u64;
+pub(crate) const BUFFER_ALIGNMENT: u64 = horizon_gpu::COPY_BUFFER_ALIGNMENT as u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TextureCopyPlan {
@@ -173,7 +173,7 @@ pub(crate) async fn read_texture_region(
     if !target
         .texture
         .usage()
-        .contains(wgpu::TextureUsages::COPY_SRC)
+        .contains(horizon_gpu::TextureUsages::COPY_SRC)
     {
         return Err(GraphicsError::ReadbackSource(
             "render target texture is missing COPY_SRC usage".into(),
@@ -187,29 +187,29 @@ pub(crate) async fn read_texture_region(
     }
     let max_buffer_size = gpu.device.limits().max_buffer_size;
     let plan = plan_texture_copy(width, height, format.bytes_per_pixel(), max_buffer_size)?;
-    let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    let staging = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
         label: Some("Horizon readback"),
         size: plan.staging_bytes,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: horizon_gpu::BufferUsages::COPY_DST | horizon_gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = gpu.encoder("Horizon readback");
     encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
+        horizon_gpu::TexelCopyTextureInfo {
             texture: &target.texture,
             mip_level: 0,
-            origin: wgpu::Origin3d { x, y, z: 0 },
-            aspect: wgpu::TextureAspect::All,
+            origin: horizon_gpu::Origin3d { x, y, z: 0 },
+            aspect: horizon_gpu::TextureAspect::All,
         },
-        wgpu::TexelCopyBufferInfo {
+        horizon_gpu::TexelCopyBufferInfo {
             buffer: &staging,
-            layout: wgpu::TexelCopyBufferLayout {
+            layout: horizon_gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(plan.aligned_row_bytes as u32),
                 rows_per_image: None,
             },
         },
-        wgpu::Extent3d {
+        horizon_gpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
@@ -223,11 +223,11 @@ pub(crate) async fn read_texture_region(
 /// Reads `length` bytes at `byte_offset` from `buffer` through a staging buffer.
 pub(crate) async fn read_buffer_range(
     gpu: &GraphicsDevice,
-    buffer: &wgpu::Buffer,
+    buffer: &horizon_gpu::Buffer,
     byte_offset: u64,
     length: u64,
 ) -> Result<Vec<u8>, GraphicsError> {
-    let readable = buffer.usage().contains(wgpu::BufferUsages::COPY_SRC);
+    let readable = buffer.usage().contains(horizon_gpu::BufferUsages::COPY_SRC);
     let max_buffer_size = gpu.device.limits().max_buffer_size;
     let plan = plan_buffer_copy(
         buffer.size(),
@@ -236,10 +236,10 @@ pub(crate) async fn read_buffer_range(
         readable,
         max_buffer_size,
     )?;
-    let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    let staging = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
         label: Some("Horizon buffer readback"),
         size: plan.copy_length,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: horizon_gpu::BufferUsages::COPY_DST | horizon_gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = gpu.encoder("Horizon buffer readback");
@@ -268,17 +268,17 @@ pub(crate) async fn read_buffer_range(
 /// executor) so the browser has a chance to deliver the callback.
 async fn map_staging(
     gpu: &GraphicsDevice,
-    staging: &wgpu::Buffer,
-    submission: Option<wgpu::SubmissionIndex>,
+    staging: &horizon_gpu::Buffer,
+    submission: Option<horizon_gpu::SubmissionIndex>,
 ) -> Result<Vec<u8>, GraphicsError> {
     let (tx, rx) = futures_channel::oneshot::channel();
     let slice = staging.slice(..);
-    slice.map_async(wgpu::MapMode::Read, move |result| {
+    slice.map_async(horizon_gpu::MapMode::Read, move |result| {
         let _ = tx.send(result);
     });
     #[cfg(not(target_arch = "wasm32"))]
     gpu.device
-        .poll(wgpu::PollType::Wait {
+        .poll(horizon_gpu::PollType::Wait {
             submission_index: submission,
             timeout: Some(std::time::Duration::from_secs(15)),
         })

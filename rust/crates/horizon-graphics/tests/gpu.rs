@@ -22,7 +22,7 @@ fn canvas_pixels_and_resource_lifetime() {
         println!("{} on {:?}", info.name, info.backend);
         assert_eq!(
             gpu.device.features(),
-            wgpu::Features::CORE_FEATURES_AND_LIMITS
+            horizon_gpu::Features::CORE_FEATURES_AND_LIMITS
         );
         let mut renderer = Renderer2D::offscreen(&gpu);
         assert!(gpu.target(0, 12).is_err());

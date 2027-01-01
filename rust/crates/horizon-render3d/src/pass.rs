@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU64;
 
-use wgpu::{
+use horizon_gpu::{
     BindGroupLayoutEntry, BindingType, BufferBindingType, ShaderStages, StorageTextureAccess, TextureFormat,
     TextureSampleType, TextureViewDimension,
 };
@@ -46,10 +46,10 @@ impl PassDesc {
     }
 
     /// What its shader module is made of.
-    pub(crate) fn module(&self) -> wgpu::ShaderModuleDescriptor<'static> {
-        wgpu::ShaderModuleDescriptor {
+    pub(crate) fn module(&self) -> horizon_gpu::ShaderModuleDescriptor<'static> {
+        horizon_gpu::ShaderModuleDescriptor {
             label: Some(self.entry),
-            source: wgpu::ShaderSource::Wgsl(self.source().into()),
+            source: horizon_gpu::ShaderSource::Wgsl(self.source().into()),
         }
     }
 
@@ -66,16 +66,16 @@ impl PassDesc {
         all.filter(|e| e.visibility.contains(stage) && kind(&e.ty)).count() as u32
     }
 
-    pub fn bind_group_layouts(&self, device: &wgpu::Device) -> Vec<wgpu::BindGroupLayout> {
+    pub fn bind_group_layouts(&self, device: &horizon_gpu::Device) -> Vec<horizon_gpu::BindGroupLayout> {
         let one = |entries: &&[BindGroupLayoutEntry]| {
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(self.entry), entries })
+            device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor { label: Some(self.entry), entries })
         };
         self.groups.iter().map(one).collect()
     }
 
-    pub fn pipeline_layout(&self, device: &wgpu::Device, groups: &[wgpu::BindGroupLayout]) -> wgpu::PipelineLayout {
+    pub fn pipeline_layout(&self, device: &horizon_gpu::Device, groups: &[horizon_gpu::BindGroupLayout]) -> horizon_gpu::PipelineLayout {
         let groups: Vec<_> = groups.iter().map(Some).collect();
-        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
             label: Some(self.entry),
             bind_group_layouts: &groups,
             immediate_size: 0,

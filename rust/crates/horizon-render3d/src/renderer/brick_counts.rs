@@ -256,11 +256,11 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
 
 pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources, frame: u32) {
     use crate::shaders::{GUSTS, WIND};
-    let shader = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
         label: Some("brick visibility"),
-        source: wgpu::ShaderSource::Wgsl([COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOURCE].join("\n").into()),
+        source: horizon_gpu::ShaderSource::Wgsl([COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOURCE].join("\n").into()),
     });
-    let pipeline = |entry| gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let pipeline = |entry| gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
         label: Some(entry), layout: None, module: &shader, entry_point: Some(entry),
         compilation_options: Default::default(), cache: None,
     });
@@ -299,23 +299,23 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
         256 + audit::ITEM_BYTES + 2 * slots + audit::size(&targets.hzb.texture).1
     } else { 0 };
     let copy = Late::new(gpu, "brick readback", bytes + depth_bytes + audit_bytes);
-    let group = |p: &wgpu::ComputePipeline, i, entries: &[wgpu::BindGroupEntry<'_>]| {
-        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let group = |p: &horizon_gpu::ComputePipeline, i, entries: &[horizon_gpu::BindGroupEntry<'_>]| {
+        gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("brick counts"), layout: &p.get_bind_group_layout(i), entries,
         })
     };
     let mark_inputs = group(&mark, 0, &[
-        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&targets.visibility.view) },
-        wgpu::BindGroupEntry { binding: 1, resource: wins.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 4, resource: totals.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&targets.depth.view) },
+        horizon_gpu::BindGroupEntry { binding: 0, resource: horizon_gpu::BindingResource::TextureView(&targets.visibility.view) },
+        horizon_gpu::BindGroupEntry { binding: 1, resource: wins.as_entire_binding() },
+        horizon_gpu::BindGroupEntry { binding: 4, resource: totals.as_entire_binding() },
+        horizon_gpu::BindGroupEntry { binding: 5, resource: horizon_gpu::BindingResource::TextureView(&targets.depth.view) },
     ]);
     let inputs = group(&measure, 0, &[
-        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&targets.visibility.view) },
-        wgpu::BindGroupEntry { binding: 1, resource: wins.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 2, resource: targets.uniform.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 3, resource: scene.counters.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 4, resource: totals.as_entire_binding() },
+        horizon_gpu::BindGroupEntry { binding: 0, resource: horizon_gpu::BindingResource::TextureView(&targets.visibility.view) },
+        horizon_gpu::BindGroupEntry { binding: 1, resource: wins.as_entire_binding() },
+        horizon_gpu::BindGroupEntry { binding: 2, resource: targets.uniform.as_entire_binding() },
+        horizon_gpu::BindGroupEntry { binding: 3, resource: scene.counters.as_entire_binding() },
+        horizon_gpu::BindGroupEntry { binding: 4, resource: totals.as_entire_binding() },
     ]);
     let geometry = group(&measure, 1, &geometry_entries(scene));
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -355,7 +355,7 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     gpu.queue.submit([encoder.finish()]);
     copy.state.store(Late::RECORDED, Ordering::Release);
     copy.map();
-    if gpu.device.poll(wgpu::PollType::wait_indefinitely()).is_err() { return; }
+    if gpu.device.poll(horizon_gpu::PollType::wait_indefinitely()).is_err() { return; }
     let _ = copy.take(|data| {
         if let Some(path) = dump {
             use std::io::Write;

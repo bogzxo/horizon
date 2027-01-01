@@ -19,7 +19,7 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3, IVec2, Vec3};
 use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuView};
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
 
 use self::pool::{CHUNK, GpuEmitter, MOST_EMITTERS, Plan, Pool, Task};
 use crate::api::{Projection3D, RenderWorld3D};
@@ -367,70 +367,70 @@ fn sorting(places: u32) -> Vec<(bool, GpuSorting)> {
 
 /// Made with the first emitter, so a world without any pays nothing.
 struct Kit {
-    layouts: Vec<Vec<wgpu::BindGroupLayout>>,
+    layouts: Vec<Vec<horizon_gpu::BindGroupLayout>>,
     /// By [`PASSES`], without the last.
-    compute: Vec<wgpu::ComputePipeline>,
+    compute: Vec<horizon_gpu::ComputePipeline>,
     /// By `SIDE` in draw.wgsl.
-    draw: [wgpu::RenderPipeline; 3],
+    draw: [horizon_gpu::RenderPipeline; 3],
     /// Stands for the glass where all are drawn at once.
-    no_glass: wgpu::TextureView,
-    puffs: wgpu::TextureView,
-    no_probes: wgpu::BindGroup,
-    emitters: wgpu::Buffer,
-    sampler: wgpu::Sampler,
+    no_glass: horizon_gpu::TextureView,
+    puffs: horizon_gpu::TextureView,
+    no_probes: horizon_gpu::BindGroup,
+    emitters: horizon_gpu::Buffer,
+    sampler: horizon_gpu::Sampler,
 }
 
 impl Kit {
-    fn new(gpu: &Gpu, sampler: &wgpu::Sampler) -> Self {
+    fn new(gpu: &Gpu, sampler: &horizon_gpu::Sampler) -> Self {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
         let compute = |at: usize| {
             let pass = &PASSES[at];
             let module = our_module(&gpu.device, pass.module());
             // They look only once for each particle, so there is no second pipeline without plants.
             let constants = if at == LIGHT { WITH_PLANTS } else { &[] };
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[at])),
                 module: &module,
                 entry_point: Some(pass.entry),
-                compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+                compilation_options: horizon_gpu::PipelineCompilationOptions { constants, ..Default::default() },
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
         let pass = &PASSES[DRAW];
         let module = our_module(&gpu.device, pass.module());
-        let over = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
+        let over = horizon_gpu::BlendComponent {
+            src_factor: horizon_gpu::BlendFactor::One,
+            dst_factor: horizon_gpu::BlendFactor::OneMinusSrcAlpha,
+            operation: horizon_gpu::BlendOperation::Add,
         };
         let target = |format, write_mask| {
-            Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState { color: over, alpha: over }), write_mask })
+            Some(horizon_gpu::ColorTargetState { format, blend: Some(horizon_gpu::BlendState { color: over, alpha: over }), write_mask })
         };
         let layout = pass.pipeline_layout(&gpu.device, &layouts[DRAW]);
-        let draw = |side: usize| gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let draw = |side: usize| gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some(pass.entry),
             layout: Some(&layout),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &module,
                 entry_point: Some(pass.entry),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
             primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(horizon_gpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                depth_compare: Some(horizon_gpu::CompareFunction::GreaterEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &module,
                 entry_point: Some(pass.also[0]),
-                compilation_options: wgpu::PipelineCompilationOptions { constants: &[("SIDE", side as f64)], ..Default::default() },
-                targets: &[target(HDR_FORMAT, wgpu::ColorWrites::COLOR), target(FRESH_FORMAT, wgpu::ColorWrites::ALL)],
+                compilation_options: horizon_gpu::PipelineCompilationOptions { constants: &[("SIDE", side as f64)], ..Default::default() },
+                targets: &[target(HDR_FORMAT, horizon_gpu::ColorWrites::COLOR), target(FRESH_FORMAT, horizon_gpu::ColorWrites::ALL)],
             }),
             multiview_mask: None,
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
@@ -439,15 +439,15 @@ impl Kit {
         Self {
             compute,
             draw,
-            no_glass: Target::new(gpu, "no glass before particles", [1; 2], 1, DEPTH_FORMAT, wgpu::TextureUsages::empty()).view,
+            no_glass: Target::new(gpu, "no glass before particles", [1; 2], 1, DEPTH_FORMAT, horizon_gpu::TextureUsages::empty()).view,
             puffs: puffs::texture(gpu),
             no_probes: crate::gi::nobody(gpu, &layouts[LIGHT][1], sampler),
             emitters: uniform_buffer(gpu, "emitters of particles", size_of::<[GpuEmitter; MOST_EMITTERS]>() as u64),
-            sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            sampler: gpu.device.create_sampler(&horizon_gpu::SamplerDescriptor {
                 label: Some("puffs of smoke"),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                mag_filter: horizon_gpu::FilterMode::Linear,
+                min_filter: horizon_gpu::FilterMode::Linear,
+                mipmap_filter: horizon_gpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
             layouts,
@@ -459,13 +459,13 @@ impl Kit {
 struct Shared {
     /// Goes up when one of the buffers is another one.
     version: u64,
-    particles: wgpu::Buffer,
-    chunks: wgpu::Buffer,
-    floors: wgpu::Buffer,
+    particles: horizon_gpu::Buffer,
+    chunks: horizon_gpu::Buffer,
+    floors: horizon_gpu::Buffer,
     /// The floors that are in the buffer, each behind the one before it.
     laid: Vec<Arc<Floor>>,
     /// The version of the buffers and the generation of the view that it was made for.
-    group: Option<([u64; 2], wgpu::BindGroup)>,
+    group: Option<([u64; 2], horizon_gpu::BindGroup)>,
 }
 
 /// What a view has.
@@ -473,10 +473,10 @@ struct ViewState {
     /// Particles that there is room for.
     room: u32,
     seeing: Input,
-    shown: wgpu::Buffer,
-    order: wgpu::Buffer,
+    shown: horizon_gpu::Buffer,
+    order: horizon_gpu::Buffer,
     /// What each dispatch of the sorting is told, and for how many places.
-    sorting: wgpu::Buffer,
+    sorting: horizon_gpu::Buffer,
     steps: (u32, Vec<(bool, GpuSorting)>),
     fresh: Target,
     groups: Option<Groups>,
@@ -485,19 +485,19 @@ struct ViewState {
 struct Groups {
     /// The generations of the scene, the view, the sky, the maps and the shared buffers, and those of the probes.
     made_for: ([u64; 5], Option<[u64; 3]>),
-    see: wgpu::BindGroup,
-    sort: wgpu::BindGroup,
+    see: horizon_gpu::BindGroup,
+    sort: horizon_gpu::BindGroup,
     /// By the fog of even and odd frames.
-    light: [wgpu::BindGroup; 2],
-    probes: Option<wgpu::BindGroup>,
-    lamps: wgpu::BindGroup,
-    shadows: wgpu::BindGroup,
-    draw: wgpu::BindGroup,
+    light: [horizon_gpu::BindGroup; 2],
+    probes: Option<horizon_gpu::BindGroup>,
+    lamps: horizon_gpu::BindGroup,
+    shadows: horizon_gpu::BindGroup,
+    draw: horizon_gpu::BindGroup,
     /// The same with the glass of the view, and the number of that.
-    beside_glass: Option<(u64, wgpu::BindGroup)>,
-    nothing: wgpu::BindGroup,
-    materials: wgpu::BindGroup,
-    maps: wgpu::BindGroup,
+    beside_glass: Option<(u64, horizon_gpu::BindGroup)>,
+    nothing: horizon_gpu::BindGroup,
+    materials: horizon_gpu::BindGroup,
+    maps: horizon_gpu::BindGroup,
 }
 
 #[derive(Default)]
@@ -520,12 +520,12 @@ impl Particles {
     }
 
     /// The pipelines, ahead of the first frame, if it has an emitter, may get one at any moment, or `always`.
-    pub fn make(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler, world: &RenderWorld3D, first: First) {
+    pub fn make(&mut self, gpu: &Gpu, sampler: &horizon_gpu::Sampler, world: &RenderWorld3D, first: First) {
         self.kit.prepare(first.needs_or_may(world.bursts || !world.emitters.is_empty()), || Kit::new(gpu, sampler));
     }
 
     /// For a later scene, see [`Late::ahead`].
-    pub fn ahead(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler) {
+    pub fn ahead(&mut self, gpu: &Gpu, sampler: &horizon_gpu::Sampler) {
         let sampler = sampler.clone();
         self.kit.ahead(gpu, move |gpu| Kit::new(gpu, &sampler));
     }
@@ -549,7 +549,7 @@ impl Particles {
     }
 
     /// Draws them over the HDR colour, all or those that [`Self::behind`] has left.
-    pub fn record(&mut self, ctx: &mut FrameContext<'_>, gi: &Gi, glass: Option<(u64, &wgpu::TextureView)>) {
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>, gi: &Gi, glass: Option<(u64, &horizon_gpu::TextureView)>) {
         // The step before may have done that, and they mustn't move twice in a frame.
         let ready = self.prepared.take();
         if std::mem::take(&mut self.halved) {
@@ -561,7 +561,7 @@ impl Particles {
     }
 
     /// After [`Self::prepare`], draws those behind the nearest glass.
-    pub fn behind(&mut self, ctx: &mut FrameContext<'_>, glass: (u64, &wgpu::TextureView)) {
+    pub fn behind(&mut self, ctx: &mut FrameContext<'_>, glass: (u64, &horizon_gpu::TextureView)) {
         self.draw(ctx, 1, Some(glass));
         self.halved = true;
     }
@@ -674,7 +674,7 @@ impl Particles {
     }
 
     /// `side` is `SIDE` in draw.wgsl.
-    fn draw(&mut self, ctx: &mut FrameContext<'_>, side: usize, glass: Option<(u64, &wgpu::TextureView)>) {
+    fn draw(&mut self, ctx: &mut FrameContext<'_>, side: usize, glass: Option<(u64, &horizon_gpu::TextureView)>) {
         let sampler = ctx.scene.sky.sampler.clone();
         let Some(kit) = self.kit.get(ctx.gpu, move |gpu| Kit::new(gpu, &sampler)) else { return };
         let Some(state) = self.views.get_mut(ctx.view_index).and_then(Option::as_mut) else { return };
@@ -688,17 +688,17 @@ impl Particles {
         let groups = state.groups.as_ref().filter(|_| chunks > 0);
         // Also without any, or the ones of the last frame would stay in it.
         let onto = |view, load| {
-            let ops = wgpu::Operations { load, store: wgpu::StoreOp::Store };
-            Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops })
+            let ops = horizon_gpu::Operations { load, store: horizon_gpu::StoreOp::Store };
+            Some(horizon_gpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops })
         };
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("particles"),
             color_attachments: &[
-                onto(&ctx.targets.hdr.view, wgpu::LoadOp::Load),
-                onto(&state.fresh.view, if side == 2 { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) }),
+                onto(&ctx.targets.hdr.view, horizon_gpu::LoadOp::Load),
+                onto(&state.fresh.view, if side == 2 { horizon_gpu::LoadOp::Load } else { horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT) }),
             ],
             // Without operations the depth is read only, so the shader may load it as well.
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
                 view: &ctx.targets.depth.view,
                 depth_ops: None,
                 stencil_ops: None,
@@ -827,9 +827,9 @@ impl Shared {
 fn draw_entries<'a>(
     ctx: &'a FrameContext<'_>,
     kit: &'a Kit,
-    shown: &'a wgpu::Buffer,
-    order: &'a wgpu::Buffer,
-    glass: &'a wgpu::TextureView,
+    shown: &'a horizon_gpu::Buffer,
+    order: &'a horizon_gpu::Buffer,
+    glass: &'a horizon_gpu::TextureView,
 ) -> [(u32, BindingResource<'a>); 7] {
     [
         (0, ctx.targets.uniform.as_entire_binding()),
@@ -855,7 +855,7 @@ impl ViewState {
             order: storage_buffer(gpu, "order of particles", 16),
             sorting: uniform_buffer(gpu, "sorting of particles", STRIDE),
             steps: (0, vec![]),
-            fresh: Target::new(gpu, "particles over the picture", size, 1, FRESH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            fresh: Target::new(gpu, "particles over the picture", size, 1, FRESH_FORMAT, horizon_gpu::TextureUsages::RENDER_ATTACHMENT),
             groups: None,
         }
     }
@@ -907,10 +907,10 @@ impl ViewState {
             (5, self.shown.as_entire_binding()),
             (6, self.order.as_entire_binding()),
         ];
-        let told = wgpu::BufferBinding {
+        let told = horizon_gpu::BufferBinding {
             buffer: &self.sorting,
             offset: 0,
-            size: wgpu::BufferSize::new(size_of::<GpuSorting>() as u64),
+            size: horizon_gpu::BufferSize::new(size_of::<GpuSorting>() as u64),
         };
         let light = [0, 1].map(|frame: usize| {
             group(LIGHT, 0, &[
@@ -931,7 +931,7 @@ impl ViewState {
             light,
             probes: gi.lent(ctx.view_index).map(|(_, all)| group(LIGHT, 1, &all)),
             lamps: group(LIGHT, 2, &[(0, scene.lights.as_entire_binding()), (1, scene.light_masks.as_entire_binding())]),
-            shadows: gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            shadows: gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("shadows on particles"),
                 layout: &kit.layouts[LIGHT][3],
                 entries: &sample_entries(scene),

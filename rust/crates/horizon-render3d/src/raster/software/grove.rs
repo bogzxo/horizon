@@ -20,8 +20,8 @@ pub(super) fn active(ctx: &FrameContext<'_>) -> bool {
 
 pub(super) struct Check {
     shader: Variant,
-    scratch: wgpu::Buffer,
-    group: wgpu::BindGroup,
+    scratch: horizon_gpu::Buffer,
+    group: horizon_gpu::BindGroup,
     read: Late,
     size: [u32; 2],
     frame: u32,
@@ -36,11 +36,11 @@ impl Check {
         let size = ctx.targets.size;
         let bytes = BYTES + u64::from(size[0]) * u64::from(size[1]) * 8;
         let scratch = storage_buffer(gpu, "skipped grove depth", bytes);
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("grove check"), layout: &shader.layouts[2],
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: scratch.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&ctx.targets.visibility.view) },
+                horizon_gpu::BindGroupEntry { binding: 0, resource: scratch.as_entire_binding() },
+                horizon_gpu::BindGroupEntry { binding: 1, resource: horizon_gpu::BindingResource::TextureView(&ctx.targets.visibility.view) },
             ],
         });
         Self { shader, scratch, group, read: Late::new(gpu, "grove holes", BYTES), size, frame: 0, seconds: 0.0, generation: ctx.targets.generation() }
@@ -93,7 +93,7 @@ impl Software {
         let Some(check) = &self.check else { return };
         if check.read.state() == Late::RECORDED {
             check.read.map();
-            if gpu.device.poll(wgpu::PollType::wait_indefinitely()).is_err() { return; }
+            if gpu.device.poll(horizon_gpu::PollType::wait_indefinitely()).is_err() { return; }
             let _ = check.read.take(|data| {
                 let words: &[u32] = bytemuck::cast_slice(data);
                 if crate::trial::GROVE_AUDIT.on() {

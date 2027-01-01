@@ -139,7 +139,7 @@ fn show(device: &GraphicsDevice, mesh: &Arc<NaniteMesh>, room: u64, disk: Disk, 
         let mut encoder = device.encoder("stones");
         renderer.draw(&mut encoder, &frame);
         device.submit(encoder);
-        device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
         let [resident, missing] = stage.extractor.pages();
         if resident > most.0 {
             most = (resident, Instant::now());
@@ -259,7 +259,7 @@ fn a_loading_screen_waits_for_what_the_first_step_of_the_game_shows() {
         let mut encoder = device.encoder("stones");
         renderer.draw(&mut encoder, &frame);
         device.submit(encoder);
-        device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
         frame.link.read_stats(&mut stats);
         let pages = frame.link.pages();
         if !frame.views[0].covered {

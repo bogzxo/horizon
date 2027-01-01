@@ -10,7 +10,7 @@ use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec2;
-use wgpu::{BindingResource, BindingType, ShaderStages};
+use horizon_gpu::{BindingResource, BindingType, ShaderStages};
 
 use crate::renderer::{layout_entry, shader_texture};
 use crate::{Color, GraphicsDevice, GraphicsError, Rect, RenderTarget};
@@ -309,53 +309,53 @@ fn overlap_groups(prepared: &[Prepared]) -> Vec<std::ops::Range<usize>> {
 }
 
 struct Gpu {
-    blur_layout: wgpu::BindGroupLayout,
-    glass_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    down: wgpu::RenderPipeline,
-    blur: wgpu::RenderPipeline,
-    copy: wgpu::RenderPipeline,
-    over: wgpu::RenderPipeline,
-    replace: wgpu::RenderPipeline,
+    blur_layout: horizon_gpu::BindGroupLayout,
+    glass_layout: horizon_gpu::BindGroupLayout,
+    sampler: horizon_gpu::Sampler,
+    down: horizon_gpu::RenderPipeline,
+    blur: horizon_gpu::RenderPipeline,
+    copy: horizon_gpu::RenderPipeline,
+    over: horizon_gpu::RenderPipeline,
+    replace: horizon_gpu::RenderPipeline,
     blur_stride: u64,
     glass_stride: u64,
-    panes: Option<wgpu::Buffer>,
+    panes: Option<horizon_gpu::Buffer>,
 }
 
 fn dynamic_uniform(size: u64) -> BindingType {
     BindingType::Buffer {
-        ty: wgpu::BufferBindingType::Uniform,
+        ty: horizon_gpu::BufferBindingType::Uniform,
         has_dynamic_offset: true,
         min_binding_size: NonZeroU64::new(size),
     }
 }
 
 fn fullscreen(
-    format: wgpu::TextureFormat,
-    device: &wgpu::Device,
+    format: horizon_gpu::TextureFormat,
+    device: &horizon_gpu::Device,
     label: &str,
-    layout: &wgpu::PipelineLayout,
-    module: &wgpu::ShaderModule,
+    layout: &horizon_gpu::PipelineLayout,
+    module: &horizon_gpu::ShaderModule,
     fragment: &str,
-    blend: Option<wgpu::BlendState>,
-) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    blend: Option<horizon_gpu::BlendState>,
+) -> horizon_gpu::RenderPipeline {
+    device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
-        vertex: wgpu::VertexState {
+        vertex: horizon_gpu::VertexState {
             module,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
             buffers: &[],
         },
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(horizon_gpu::FragmentState {
             module,
             entry_point: Some(fragment),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
+            targets: &[Some(horizon_gpu::ColorTargetState {
                 format,
                 blend,
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: horizon_gpu::ColorWrites::ALL,
             })],
         }),
         primitive: Default::default(),
@@ -367,17 +367,17 @@ fn fullscreen(
 }
 
 impl Gpu {
-    fn new(gpu: &GraphicsDevice, format: wgpu::TextureFormat) -> Self {
+    fn new(gpu: &GraphicsDevice, format: horizon_gpu::TextureFormat) -> Self {
         let device = &gpu.device;
         let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
         let sampler_entry = |binding| {
             layout_entry(
                 binding,
                 ShaderStages::FRAGMENT,
-                BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
             )
         };
-        let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let blur_layout = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some("Horizon glass blur"),
             entries: &[
                 layout_entry(0, ShaderStages::FRAGMENT, shader_texture()),
@@ -389,7 +389,7 @@ impl Gpu {
                 ),
             ],
         });
-        let glass_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let glass_layout = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some("Horizon glass"),
             entries: &[
                 layout_entry(0, ShaderStages::FRAGMENT, shader_texture()),
@@ -402,17 +402,17 @@ impl Gpu {
                 ),
             ],
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = device.create_sampler(&horizon_gpu::SamplerDescriptor {
             label: Some("Horizon glass"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: horizon_gpu::AddressMode::ClampToEdge,
+            address_mode_v: horizon_gpu::AddressMode::ClampToEdge,
+            address_mode_w: horizon_gpu::AddressMode::ClampToEdge,
+            mag_filter: horizon_gpu::FilterMode::Linear,
+            min_filter: horizon_gpu::FilterMode::Linear,
             ..Default::default()
         });
         let layouts = |label, layout| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &[Some(layout)],
                 immediate_size: 0,
@@ -420,8 +420,8 @@ impl Gpu {
         };
         let blur_pipeline_layout = layouts("Horizon glass blur", &blur_layout);
         let glass_pipeline_layout = layouts("Horizon glass", &glass_layout);
-        let blur_module = device.create_shader_module(wgpu::include_wgsl!("glass_blur.wgsl"));
-        let glass_module = device.create_shader_module(wgpu::include_wgsl!("glass.wgsl"));
+        let blur_module = device.create_shader_module(horizon_gpu::include_wgsl!("glass_blur.wgsl"));
+        let glass_module = device.create_shader_module(horizon_gpu::include_wgsl!("glass.wgsl"));
         Self {
             down: fullscreen(
                 format,
@@ -457,7 +457,7 @@ impl Gpu {
                 &glass_pipeline_layout,
                 &glass_module,
                 "fs_glass",
-                Some(wgpu::BlendState::ALPHA_BLENDING),
+                Some(horizon_gpu::BlendState::ALPHA_BLENDING),
             ),
             replace: fullscreen(
                 format,
@@ -479,25 +479,25 @@ impl Gpu {
 
     fn blur_bind(
         &self,
-        device: &wgpu::Device,
-        view: &wgpu::TextureView,
-        params: &wgpu::Buffer,
-    ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        device: &horizon_gpu::Device,
+        view: &horizon_gpu::TextureView,
+        params: &horizon_gpu::Buffer,
+    ) -> horizon_gpu::BindGroup {
+        device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("Horizon glass blur"),
             layout: &self.blur_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 0,
                     resource: BindingResource::TextureView(view),
                 },
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 1,
                     resource: BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 2,
-                    resource: BindingResource::Buffer(wgpu::BufferBinding {
+                    resource: BindingResource::Buffer(horizon_gpu::BufferBinding {
                         buffer: params,
                         offset: 0,
                         size: NonZeroU64::new(size_of::<BlurUniform>() as u64),
@@ -509,28 +509,28 @@ impl Gpu {
 }
 
 fn pass(
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut horizon_gpu::CommandEncoder,
     label: &str,
-    view: &wgpu::TextureView,
-    pipeline: &wgpu::RenderPipeline,
-    bind: &wgpu::BindGroup,
+    view: &horizon_gpu::TextureView,
+    pipeline: &horizon_gpu::RenderPipeline,
+    bind: &horizon_gpu::BindGroup,
     offset: u32,
     scissor: Option<[u32; 4]>,
 ) {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
         label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
             view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations {
+            ops: horizon_gpu::Operations {
                 // A clear would wipe all of the attachment, a part keeps the rest as it was.
                 load: if scissor.is_some() {
-                    wgpu::LoadOp::Load
+                    horizon_gpu::LoadOp::Load
                 } else {
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT)
                 },
-                store: wgpu::StoreOp::Store,
+                store: horizon_gpu::StoreOp::Store,
             },
         })],
         ..Default::default()
@@ -569,11 +569,11 @@ struct Blur {
     size: [u32; 2],
     levels: Vec<RenderTarget>,
     scratch: RenderTarget,
-    params: wgpu::Buffer,
+    params: horizon_gpu::Buffer,
     /// Level i-1 into level i, for i from 1.
-    downs: Vec<wgpu::BindGroup>,
-    sideways: wgpu::BindGroup,
-    upwards: wgpu::BindGroup,
+    downs: Vec<horizon_gpu::BindGroup>,
+    sideways: horizon_gpu::BindGroup,
+    upwards: horizon_gpu::BindGroup,
 }
 
 impl Blur {
@@ -623,7 +623,7 @@ impl Blur {
         &self,
         gpu: &GraphicsDevice,
         g: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut horizon_gpu::CommandEncoder,
         source: &RenderTarget,
         radius: f32,
         region: Option<[u32; 4]>,
@@ -1186,26 +1186,26 @@ impl PostEffect for GlassEffect {
         ctx.gpu.queue.write_buffer(panes, 0, &bytes);
 
         // The source and the blur a pane reads, the source again for those that read none.
-        let glass_bind = |sharp: &wgpu::TextureView, blur: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let glass_bind = |sharp: &horizon_gpu::TextureView, blur: &horizon_gpu::TextureView| {
+            device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("Horizon glass"),
                 layout: &g.glass_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 0,
                         resource: BindingResource::TextureView(sharp),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 1,
                         resource: BindingResource::TextureView(blur),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 2,
                         resource: BindingResource::Sampler(&g.sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 3,
-                        resource: BindingResource::Buffer(wgpu::BufferBinding {
+                        resource: BindingResource::Buffer(horizon_gpu::BufferBinding {
                             buffer: panes,
                             offset: 0,
                             size: NonZeroU64::new(size_of::<PaneUniform>() as u64),
@@ -1236,7 +1236,7 @@ impl PostEffect for GlassEffect {
 
             // The blurs of the run, of the picture it reads. A blur that is known to be of the
             // same picture over a part that holds what the panes need is shown again.
-            let mut blurs: Vec<(usize, wgpu::BindGroup)> = Vec::new();
+            let mut blurs: Vec<(usize, horizon_gpu::BindGroup)> = Vec::new();
             let picture = source.size();
             let earlier = prepared[..run.start].iter().fold(
                 self.backdrop_version
@@ -1293,15 +1293,15 @@ impl PostEffect for GlassEffect {
             }
             let plain = glass_bind(source.view(), source.view());
 
-            let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut rp = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("Horizon glass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: destination.view(),
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: horizon_gpu::Operations {
+                        load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT),
+                        store: horizon_gpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()

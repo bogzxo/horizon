@@ -165,7 +165,7 @@ fn settings(options: &Options) -> Outcome<(String, Settings3D)> {
 impl Stage {
     pub fn new(options: &Options, scene: &World) -> Outcome<Self> {
         let instance = if options.vulkan {
-            GraphicsDevice::instance_3d_on(wgpu::Backends::VULKAN)
+            GraphicsDevice::instance_3d_on(horizon_gpu::Backends::VULKAN)
         } else {
             GraphicsDevice::instance_3d()
         };
@@ -350,7 +350,7 @@ impl Stage {
         self.amount = 1.0;
         let depth = self.renderer.render().targets(0).ok_or("nothing was drawn")?.depth.texture.clone();
         let near = self.camera.near;
-        let (size, texels) = self.texels(&depth, wgpu::TextureAspect::DepthOnly)?;
+        let (size, texels) = self.texels(&depth, horizon_gpu::TextureAspect::DepthOnly)?;
         Ok((size, texels.into_iter().map(|texel| near / f32::from_bits(texel)).collect()))
     }
 
@@ -417,7 +417,7 @@ impl Stage {
         self.renderer.draw(&mut encoder, &frame);
         let recorded = start.elapsed();
         self.device.submit(encoder);
-        self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
+        self.device.device.poll(horizon_gpu::PollType::wait_indefinitely())?;
         self.frames += 1;
         self.grow();
         Ok([walked, recorded - walked].map(|time| time.as_secs_f64() * 1e3))
@@ -530,7 +530,7 @@ impl Stage {
     /// The finished picture of the last frame, as RGBA bytes, and its size, which a preset can make smaller.
     pub fn picture(&mut self) -> Outcome<([u32; 2], Vec<u8>)> {
         let layer = self.renderer.layers().get(GpuLayer::default()).ok_or("nothing was drawn")?.texture().clone();
-        let (size, texels) = self.texels(&layer, wgpu::TextureAspect::All)?;
+        let (size, texels) = self.texels(&layer, horizon_gpu::TextureAspect::All)?;
         // The layer has 10 bits a colour.
         let rgba = |word: u32| {
             let byte = |shift: u32| (((word >> shift & 1023) * 255 + 511) / 1023) as u8;
@@ -540,20 +540,20 @@ impl Stage {
     }
 
     /// Reads a texture of 4 bytes a pixel back.
-    fn texels(&self, layer: &wgpu::Texture, aspect: wgpu::TextureAspect) -> Outcome<([u32; 2], Vec<u32>)> {
+    fn texels(&self, layer: &horizon_gpu::Texture, aspect: horizon_gpu::TextureAspect) -> Outcome<([u32; 2], Vec<u32>)> {
         let (width, height) = (layer.width(), layer.height());
-        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let staging = self.device.device.create_buffer(&wgpu::BufferDescriptor {
+        let row = (width * 4).next_multiple_of(horizon_gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let staging = self.device.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("read back"),
             size: u64::from(row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::COPY_SRC | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let mut encoder = self.device.encoder("read back");
-        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
-        let to = wgpu::TexelCopyBufferInfo { buffer: &staging, layout };
-        let from = wgpu::TexelCopyTextureInfo { aspect, ..layer.as_image_copy() };
-        encoder.copy_texture_to_buffer(from, to, wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
+        let layout = horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+        let to = horizon_gpu::TexelCopyBufferInfo { buffer: &staging, layout };
+        let from = horizon_gpu::TexelCopyTextureInfo { aspect, ..layer.as_image_copy() };
+        encoder.copy_texture_to_buffer(from, to, horizon_gpu::Extent3d { width, height, depth_or_array_layers: 1 });
         self.device.submit(encoder);
         let words: Vec<u32> = self.buffer(&staging, 0, staging.size())?;
         let rows = words.chunks_exact(row as usize / 4).flat_map(|row| &row[..width as usize]);
@@ -583,7 +583,7 @@ impl Stage {
         ]
     }
 
-    fn buffer<T: Pod>(&self, buffer: &wgpu::Buffer, from: u64, bytes: u64) -> Outcome<Vec<T>> {
+    fn buffer<T: Pod>(&self, buffer: &horizon_gpu::Buffer, from: u64, bytes: u64) -> Outcome<Vec<T>> {
         let bytes = pollster::block_on(self.device.read_buffer(buffer, from, bytes))?;
         Ok(bytemuck::pod_collect_to_vec(&bytes))
     }

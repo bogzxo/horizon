@@ -97,7 +97,7 @@ impl Presenter {
 
     /// Waits until the GPU has drawn everything. What it says about a frame is then there for the next one.
     pub(super) fn wait(&self) {
-        crate::graphics::poll(&self.gpu.device, wgpu::PollType::wait_indefinitely());
+        crate::graphics::poll(&self.gpu.device, horizon_gpu::PollType::wait_indefinitely());
     }
 }
 

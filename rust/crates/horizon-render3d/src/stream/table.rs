@@ -25,7 +25,7 @@ impl Table {
     }
 
     /// Hands over what has changed. It has to be called before anything is submitted that reads the changes.
-    pub fn write(&mut self, gpu: &Gpu, buffer: &wgpu::Buffer) {
+    pub fn write(&mut self, gpu: &Gpu, buffer: &horizon_gpu::Buffer) {
         for run in self.runs() {
             super::write_items(gpu, buffer, run.start, &self.entries[run.start as usize..run.end as usize]);
         }

@@ -9,7 +9,7 @@ license.workspace = true
 horizon-core.workspace = true
 horizon-graphics.workspace = true
 glam.workspace = true
-wgpu.workspace = true
+horizon-gpu.workspace = true
 bytemuck.workspace = true
 
 [dev-dependencies]

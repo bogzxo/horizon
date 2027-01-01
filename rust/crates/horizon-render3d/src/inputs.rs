@@ -16,7 +16,7 @@ const SHARED: u64 = 64 << 10;
 const STEP: u64 = 256;
 
 struct Block {
-    buffer: wgpu::Buffer,
+    buffer: horizon_gpu::Buffer,
     bytes: Vec<u8>,
     /// What the card doesn't have yet.
     fresh: Range<usize>,
@@ -55,7 +55,7 @@ pub struct Inputs(Arc<Mutex<Vec<Block>>>);
 pub struct Input {
     all: Inputs,
     block: usize,
-    buffer: wgpu::Buffer,
+    buffer: horizon_gpu::Buffer,
     at: Range<u64>,
 }
 
@@ -70,7 +70,7 @@ impl Inputs {
     }
 
     /// Sends what was written since the last time. Has to come before the commands that read it are submitted.
-    pub fn send(&self, queue: &wgpu::Queue) {
+    pub fn send(&self, queue: &horizon_gpu::Queue) {
         for block in self.blocks().iter_mut() {
             let fresh = std::mem::take(&mut block.fresh);
             if !fresh.is_empty() {
@@ -109,9 +109,9 @@ impl Input {
             fits.then(|| block.places.take(bytes, room)).flatten().map(|at| (number, at))
         });
         let (number, at) = found.unwrap_or_else(|| {
-            use wgpu::BufferUsages as U;
+            use horizon_gpu::BufferUsages as U;
             let size = if shares { SHARED } else { bytes };
-            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            let buffer = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("inputs of the steps"),
                 size,
                 usage: U::UNIFORM | U::COPY_DST | U::COPY_SRC,
@@ -135,9 +135,9 @@ impl Input {
         Self::new(gpu, size_of::<T>() as u64)
     }
 
-    pub fn binding(&self) -> wgpu::BindingResource<'_> {
-        let size = wgpu::BufferSize::new(self.size());
-        wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.buffer, offset: self.at.start, size })
+    pub fn binding(&self) -> horizon_gpu::BindingResource<'_> {
+        let size = horizon_gpu::BufferSize::new(self.size());
+        horizon_gpu::BindingResource::Buffer(horizon_gpu::BufferBinding { buffer: &self.buffer, offset: self.at.start, size })
     }
 
     pub fn size(&self) -> u64 {
@@ -158,7 +158,7 @@ impl Input {
     }
 
     /// Writes all of it at this place of the commands, for views that share a submission.
-    pub fn write_now(&self, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder, new: &[u8]) {
+    pub fn write_now(&self, belt: &mut horizon_gpu::util::StagingBelt, encoder: &mut horizon_gpu::CommandEncoder, new: &[u8]) {
         assert!(new.len() as u64 <= self.size());
         put(belt, encoder, &self.buffer, self.at.start, new);
         // The next one may be the same as the last that was sent, and still has to be sent.
@@ -169,7 +169,7 @@ impl Input {
     }
 
     /// Records a copy of all of it to the beginning of another buffer.
-    pub fn copy_to(&self, encoder: &mut wgpu::CommandEncoder, other: &wgpu::Buffer) {
+    pub fn copy_to(&self, encoder: &mut horizon_gpu::CommandEncoder, other: &horizon_gpu::Buffer) {
         encoder.copy_buffer_to_buffer(&self.buffer, self.at.start, other, 0, self.size());
     }
 }
@@ -177,14 +177,14 @@ impl Input {
 /// Writes at this place of the commands. `StagingBelt::write_buffer` does the same, but it panics when the card was lost since the
 /// last frame. Then nothing of this is drawn, and the next card makes everything anew.
 pub(crate) fn put(
-    belt: &mut wgpu::util::StagingBelt,
-    encoder: &mut wgpu::CommandEncoder,
-    buffer: &wgpu::Buffer,
+    belt: &mut horizon_gpu::util::StagingBelt,
+    encoder: &mut horizon_gpu::CommandEncoder,
+    buffer: &horizon_gpu::Buffer,
     at: u64,
     new: &[u8],
 ) {
-    let Some(size) = wgpu::BufferSize::new(new.len() as u64) else { return };
-    let from = belt.allocate(size, wgpu::BufferSize::MIN);
+    let Some(size) = horizon_gpu::BufferSize::new(new.len() as u64) else { return };
+    let from = belt.allocate(size, horizon_gpu::BufferSize::MIN);
     if let Ok(mut bytes) = from.get_mapped_range_mut() {
         bytes.copy_from_slice(new);
         encoder.copy_buffer_to_buffer(from.buffer(), from.offset(), buffer, at, size.get());

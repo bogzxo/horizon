@@ -6,7 +6,7 @@ use std::mem::offset_of;
 use glam::{Mat3, Quat, Vec3};
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::{TriMesh, primitives};
-use wgpu::naga;
+use horizon_gpu::naga;
 
 use super::grid::GpuVolume;
 use super::work::GpuGather;
@@ -213,7 +213,7 @@ pub fn run(rig: &Rig, stage: &mut Stage, frames: usize) {
     for _ in 0..frames {
         let encoder = stage.record(rig, FRAME, |_, _| ());
         rig.device.submit(encoder);
-        rig.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rig.gpu.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
     }
 }
 
@@ -3913,7 +3913,7 @@ fn pictures_without_and_with_probes() {
             // Without probes nothing is kept of them, so the second picture needs them all again.
             if gi == GiMode::Probes { bake(&rig, &mut stage) } else { run(&rig, &mut stage, 3) }
             let encoder = rig.device.encoder("picture");
-            let words = rig.read(encoder, &[(&stage.targets.layer.texture, wgpu::TextureAspect::All, 1)]).remove(0);
+            let words = rig.read(encoder, &[(&stage.targets.layer.texture, horizon_gpu::TextureAspect::All, 1)]).remove(0);
             let shown = words.iter().flat_map(|w| [0, 10, 20].map(|bit| ((w >> bit & 1023) / 4) as u8));
             if let Ok(folder) = std::env::var("HORIZON_PICTURES") {
                 let mut bytes = format!("P6 {} {} 255\n", size[0], size[1]).into_bytes();

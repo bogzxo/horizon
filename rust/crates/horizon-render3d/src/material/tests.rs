@@ -65,7 +65,7 @@ fn shade_with(rig: &mut Rig, loaded: &mut Loaded, view: &View3D, uniform: &GpuVi
         material.motion(ctx);
     });
     let t = rig.targets.as_ref().unwrap();
-    let all = wgpu::TextureAspect::All;
+    let all = horizon_gpu::TextureAspect::All;
     let textures = [
         (&t.visibility.texture, all, 2),
         (&t.gb_color.texture, all, 1),
@@ -153,14 +153,14 @@ fn everything_first(scene: &mut Scene) {
 }
 
 /// Runs a compute shader that is joined to `resolve.wgsl`. Its output is `out` at group 0, binding 7.
-fn run_probe(rig: &Rig, code: &str, entry: &str, groups: &dyn Fn(&wgpu::ComputePipeline, &mut wgpu::ComputePass<'_>, &wgpu::Buffer), dispatch: [u32; 2], bytes: u64) -> Vec<f32> {
+fn run_probe(rig: &Rig, code: &str, entry: &str, groups: &dyn Fn(&horizon_gpu::ComputePipeline, &mut horizon_gpu::ComputePass<'_>, &horizon_gpu::Buffer), dispatch: [u32; 2], bytes: u64) -> Vec<f32> {
     let source = crate::shaders::compose(&[COMMON, TYPES, GEOMETRY, crate::shaders::GUSTS, crate::shaders::WIND, RESOLVE, code]);
     let device = &rig.gpu.device;
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let module = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
         label: Some(entry),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: horizon_gpu::ShaderSource::Wgsl(source.into()),
     });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let pipeline = device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
         label: Some(entry),
         layout: None,
         module: &module,
@@ -171,7 +171,7 @@ fn run_probe(rig: &Rig, code: &str, entry: &str, groups: &dyn Fn(&wgpu::ComputeP
     let out = storage_buffer(&rig.gpu, "out", bytes);
     let mut encoder = rig.device.encoder(entry);
     {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(entry), timestamp_writes: None });
+        let mut pass = encoder.begin_compute_pass(&horizon_gpu::ComputePassDescriptor { label: Some(entry), timestamp_writes: None });
         pass.set_pipeline(&pipeline);
         groups(&pipeline, &mut pass, &out);
         pass.dispatch_workgroups(dispatch[0], dispatch[1], 1);
@@ -247,8 +247,8 @@ fn barycentrics_and_gradients_match_reference() {
             "cs_probe",
             &|pipeline, pass, out| {
                 let entries = [(6, input.as_entire_binding()), (7, out.as_entire_binding())]
-                    .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
-                let group = rig.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    .map(|(binding, resource)| horizon_gpu::BindGroupEntry { binding, resource });
+                let group = rig.gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                     label: None,
                     layout: &pipeline.get_bind_group_layout(0),
                     entries: &entries,
@@ -300,10 +300,10 @@ fn a_sharper_map_begins_where_the_last_one_was() {
                 code,
                 "cs_probe",
                 &|pipeline, pass, out| {
-                    let first = rig.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    let first = rig.gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                         label: None,
                         layout: &pipeline.get_bind_group_layout(0),
-                        entries: &[wgpu::BindGroupEntry { binding: 7, resource: out.as_entire_binding() }],
+                        entries: &[horizon_gpu::BindGroupEntry { binding: 7, resource: out.as_entire_binding() }],
                     });
                     pass.set_bind_group(0, &first, &[]);
                     pass.set_bind_group(3, &maps.bind_group(&rig.gpu, &pipeline.get_bind_group_layout(3)), &[]);
@@ -370,15 +370,15 @@ fn mip_choice_matches_hardware_quads() {
         let device = rig.gpu.device.clone();
         let desc = &vertex::PASSES[1];
         let layouts = desc.bind_group_layouts(&device);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: None,
-            source: wgpu::ShaderSource::Wgsl((desc.source() + quads).into()),
+            source: horizon_gpu::ShaderSource::Wgsl((desc.source() + quads).into()),
         });
-        let float = wgpu::TextureFormat::Rgba16Float;
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let float = horizon_gpu::TextureFormat::Rgba16Float;
+        let pipeline = device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some("quads"),
             layout: Some(&desc.pipeline_layout(&device, &layouts)),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &module,
                 entry_point: Some("vs_masked"),
                 compilation_options: Default::default(),
@@ -387,7 +387,7 @@ fn mip_choice_matches_hardware_quads() {
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &module,
                 entry_point: Some("fs_quads"),
                 compilation_options: Default::default(),
@@ -397,20 +397,20 @@ fn mip_choice_matches_hardware_quads() {
             cache: None,
         });
         let maps = rig.material.as_ref().unwrap().maps().clone();
-        let group = |layout: &wgpu::BindGroupLayout, entries: &[(u32, wgpu::BindingResource<'_>)]| {
+        let group = |layout: &horizon_gpu::BindGroupLayout, entries: &[(u32, horizon_gpu::BindingResource<'_>)]| {
             let entries: Vec<_> = entries
                 .iter()
-                .map(|(binding, r)| wgpu::BindGroupEntry { binding: *binding, resource: r.clone() })
+                .map(|(binding, r)| horizon_gpu::BindGroupEntry { binding: *binding, resource: r.clone() })
                 .collect();
-            device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
+            device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: None, layout, entries: &entries })
         };
         let params = uniform_buffer(&rig.gpu, "params", 256);
         rig.gpu.queue.write_buffer(&params, 0, bytemuck::bytes_of(&GpuRasterParams { bin: 1, second_pass: 0, phase: 0, pad: 0 }));
         let r = &loaded.resources;
         let targets = rig.targets.as_ref().unwrap();
-        let one = wgpu::BufferBinding { buffer: &params, offset: 0, size: wgpu::BufferSize::new(16) };
+        let one = horizon_gpu::BufferBinding { buffer: &params, offset: 0, size: horizon_gpu::BufferSize::new(16) };
         let bound = [
-            group(&layouts[0], &[(0, targets.uniform.as_entire_binding()), (1, wgpu::BindingResource::Buffer(one))]),
+            group(&layouts[0], &[(0, targets.uniform.as_entire_binding()), (1, horizon_gpu::BindingResource::Buffer(one))]),
             group(
                 &layouts[1],
                 &[&r.instances, &r.headers, &r.page_table, &r.geometry_heap, &r.visible_clusters, &r.raster_list, &r.counters]
@@ -422,16 +422,16 @@ fn mip_choice_matches_hardware_quads() {
             group(&layouts[2], &[(0, r.materials.as_entire_binding()), (1, r.instance_materials.as_entire_binding())]),
             maps.bind_group(&rig.gpu, &layouts[3]),
         ];
-        let target = Target::new(&rig.gpu, "quads", SIZE, 1, float, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let target = Target::new(&rig.gpu, "quads", SIZE, 1, float, horizon_gpu::TextureUsages::RENDER_ATTACHMENT);
         let mut encoder = rig.device.encoder("quads");
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("quads"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: &target.view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT), store: horizon_gpu::StoreOp::Store },
                 })],
                 ..Default::default()
             });
@@ -441,14 +441,14 @@ fn mip_choice_matches_hardware_quads() {
             }
             pass.draw(0..372, 0..1);
         }
-        let hardware = rig.read(encoder, &[(&target.texture, wgpu::TextureAspect::All, 2)]).remove(0);
+        let hardware = rig.read(encoder, &[(&target.texture, horizon_gpu::TextureAspect::All, 2)]).remove(0);
 
         let ours = run_probe(
             &rig,
             code,
             "cs_probe",
             &|pipeline, pass, out| {
-                let visibility = wgpu::BindingResource::TextureView(&targets.visibility.view);
+                let visibility = horizon_gpu::BindingResource::TextureView(&targets.visibility.view);
                 let view = targets.uniform.as_entire_binding();
                 let first = group(&pipeline.get_bind_group_layout(0), &[(0, view), (1, visibility), (7, out.as_entire_binding())]);
                 pass.set_bind_group(0, &first, &[]);
@@ -2068,13 +2068,13 @@ fn the_card_finds_the_same_roofs() {
                 &|pipeline, pass, out| {
                     let entries = [
                         (0, given.as_entire_binding()),
-                        (1, wgpu::BindingResource::TextureView(map)),
+                        (1, horizon_gpu::BindingResource::TextureView(map)),
                         (2, asked.as_entire_binding()),
                         (7, out.as_entire_binding()),
                     ]
-                    .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
+                    .map(|(binding, resource)| horizon_gpu::BindGroupEntry { binding, resource });
                     let layout = &pipeline.get_bind_group_layout(0);
-                    let group = rig.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries });
+                    let group = rig.gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: None, layout, entries: &entries });
                     pass.set_bind_group(0, &group, &[]);
                 },
                 [PLACES as u32 / 64, 1],
@@ -2109,14 +2109,14 @@ fn presets_are_found_by_name() {
 /// many that only raise the GPU's clock.
 fn time(rig: &mut Rig, loaded: &mut Loaded, view: &View3D, runs: usize) -> [f64; 3] {
     let device = rig.gpu.device.clone();
-    let queries = device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 4 });
-    let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
-    let answer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 32, usage, mapped_at_creation: false });
+    let queries = device.create_query_set(&horizon_gpu::QuerySetDescriptor { label: None, ty: horizon_gpu::QueryType::Timestamp, count: 4 });
+    let usage = horizon_gpu::BufferUsages::QUERY_RESOLVE | horizon_gpu::BufferUsages::COPY_SRC;
+    let answer = device.create_buffer(&horizon_gpu::BufferDescriptor { label: None, size: 32, usage, mapped_at_creation: false });
     // A compute pass with nothing in it writes the time at which the work before it is done.
-    let mark = |encoder: &mut wgpu::CommandEncoder, index| {
-        encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+    let mark = |encoder: &mut horizon_gpu::CommandEncoder, index| {
+        encoder.begin_compute_pass(&horizon_gpu::ComputePassDescriptor {
             label: None,
-            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+            timestamp_writes: Some(horizon_gpu::ComputePassTimestampWrites {
                 query_set: &queries,
                 beginning_of_pass_write_index: Some(index),
                 end_of_pass_write_index: None,

@@ -60,13 +60,13 @@ pub struct LeftOut {
     args_of_clusters: Stage,
     clusters: Stage,
     args_of_draw: Stage,
-    counters: wgpu::Buffer,
-    node_args: [wgpu::Buffer; 2],
+    counters: horizon_gpu::Buffer,
+    node_args: [horizon_gpu::Buffer; 2],
     /// Of the dispatch over the clusters, and at [`DRAW_AT`] of the draw.
-    pub args: wgpu::Buffer,
+    pub args: horizon_gpu::Buffer,
     /// The clusters that were left out, and why each was, as `cull.wgsl` numbers it.
-    pub listed: wgpu::Buffer,
-    pub reasons: wgpu::Buffer,
+    pub listed: horizon_gpu::Buffer,
+    pub reasons: horizon_gpu::Buffer,
     /// What was counted, on its way.
     answers: [Answer; 4],
     counted: Option<Culled3D>,
@@ -74,9 +74,9 @@ pub struct LeftOut {
 
 impl LeftOut {
     pub(super) fn new(gpu: &Gpu) -> Self {
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("left_out.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(that_asks_why(&PASSES[0].source()).into()),
+            source: horizon_gpu::ShaderSource::Wgsl(that_asks_why(&PASSES[0].source()).into()),
         });
         let [own, args] = [&PASSES[0], &PASSES[1]];
         let entries = [
@@ -142,12 +142,12 @@ impl LeftOut {
 
     /// `view` is the group that culling itself has for this view, with the frozen camera if there is one. The HZB is that of the depth
     /// that was drawn, and the queues of the scene are free by now.
-    pub(super) fn record(&mut self, ctx: &mut FrameContext<'_>, view: &wgpu::BindGroup, stride: u32) {
+    pub(super) fn record(&mut self, ctx: &mut FrameContext<'_>, view: &horizon_gpu::BindGroup, stride: u32) {
         let (gpu, scene) = (ctx.gpu, &*ctx.scene);
         if ctx.view_index == 0 {
             self.receive();
         }
-        let bind = |stage: &Stage, group, buffers: &[(u32, &wgpu::Buffer)]| {
+        let bind = |stage: &Stage, group, buffers: &[(u32, &horizon_gpu::Buffer)]| {
             let entries: Vec<_> = buffers.iter().map(|(at, b)| (*at, b.as_entire_binding())).collect();
             stage.bind(gpu, group, &entries)
         };

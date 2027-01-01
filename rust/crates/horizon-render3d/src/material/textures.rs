@@ -1,7 +1,7 @@
 //! The maps of all materials in twelve texture arrays: four sizes, each for colours, for plain numbers and for
 //! normals (plan section 6.3). A material names a map by a handle, and [`MapArrays::upload`] brings its texels.
 
-use wgpu::{BindGroupLayoutEntry, ShaderStages, TextureFormat, TextureSampleType, TextureViewDimension};
+use horizon_gpu::{BindGroupLayoutEntry, ShaderStages, TextureFormat, TextureSampleType, TextureViewDimension};
 
 use crate::pass::{texture, uniform};
 use crate::resources::{Gpu, uniform_buffer};
@@ -73,7 +73,7 @@ pub const fn map_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; ARRAYS
         BindGroupLayoutEntry {
             binding: ARRAYS as u32,
             visibility: stages,
-            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
             count: None,
         },
         uniform::<[u32; WORDS]>(ARRAYS as u32 + 1, stages),
@@ -90,10 +90,10 @@ const FIFTHS: f32 = 5.0;
 #[derive(Clone)]
 pub struct Maps {
     generation: u64,
-    views: [wgpu::TextureView; ARRAYS],
-    nothing: wgpu::TextureView,
-    sampler: wgpu::Sampler,
-    ready: wgpu::Buffer,
+    views: [horizon_gpu::TextureView; ARRAYS],
+    nothing: horizon_gpu::TextureView,
+    sampler: horizon_gpu::Sampler,
+    ready: horizon_gpu::Buffer,
 }
 
 impl Maps {
@@ -105,13 +105,13 @@ impl Maps {
             generation: 0,
             views: std::array::from_fn(|_| view.clone()),
             nothing: view,
-            sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            sampler: gpu.device.create_sampler(&horizon_gpu::SamplerDescriptor {
                 label: Some("material maps"),
-                address_mode_u: wgpu::AddressMode::Repeat,
-                address_mode_v: wgpu::AddressMode::Repeat,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                address_mode_u: horizon_gpu::AddressMode::Repeat,
+                address_mode_v: horizon_gpu::AddressMode::Repeat,
+                mag_filter: horizon_gpu::FilterMode::Linear,
+                min_filter: horizon_gpu::FilterMode::Linear,
+                mipmap_filter: horizon_gpu::MipmapFilterMode::Linear,
                 anisotropy_clamp: 8,
                 ..Default::default()
             }),
@@ -125,12 +125,12 @@ impl Maps {
     }
 
     /// For a layout of [`map_bindings`].
-    pub fn bind_group(&self, gpu: &Gpu, layout: &wgpu::BindGroupLayout) -> wgpu::BindGroup {
-        use wgpu::BindingResource::{Sampler, TextureView};
+    pub fn bind_group(&self, gpu: &Gpu, layout: &horizon_gpu::BindGroupLayout) -> horizon_gpu::BindGroup {
+        use horizon_gpu::BindingResource::{Sampler, TextureView};
         let views = self.views.iter().map(TextureView);
         let rest = [Sampler(&self.sampler), self.ready.as_entire_binding()];
-        let entries = (0..).zip(views.chain(rest)).map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
-        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let entries = (0..).zip(views.chain(rest)).map(|(binding, resource)| horizon_gpu::BindGroupEntry { binding, resource });
+        gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("material maps"),
             layout,
             entries: &entries.collect::<Vec<_>>(),
@@ -138,14 +138,14 @@ impl Maps {
     }
 }
 
-fn array_texture(gpu: &Gpu, label: &str, size: u32, layers: u32, mips: u32, format: TextureFormat) -> wgpu::Texture {
-    use wgpu::TextureUsages as U;
-    gpu.device.create_texture(&wgpu::TextureDescriptor {
+fn array_texture(gpu: &Gpu, label: &str, size: u32, layers: u32, mips: u32, format: TextureFormat) -> horizon_gpu::Texture {
+    use horizon_gpu::TextureUsages as U;
+    gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+        size: horizon_gpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
         mip_level_count: mips,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: horizon_gpu::TextureDimension::D2,
         format,
         usage: U::TEXTURE_BINDING | U::COPY_DST | U::COPY_SRC,
         view_formats: &[],
@@ -153,8 +153,8 @@ fn array_texture(gpu: &Gpu, label: &str, size: u32, layers: u32, mips: u32, form
     })
 }
 
-fn view_of(texture: &wgpu::Texture) -> wgpu::TextureView {
-    texture.create_view(&wgpu::TextureViewDescriptor {
+fn view_of(texture: &horizon_gpu::Texture) -> horizon_gpu::TextureView {
+    texture.create_view(&horizon_gpu::TextureViewDescriptor {
         dimension: Some(TextureViewDimension::D2Array),
         ..Default::default()
     })
@@ -235,7 +235,7 @@ const SENT_AGAIN: u32 = 4;
 pub struct MapArrays {
     maps: Maps,
     /// None is made before its first texture arrives.
-    arrays: [Option<(wgpu::Texture, TextureFormat3D)>; ARRAYS],
+    arrays: [Option<(horizon_gpu::Texture, TextureFormat3D)>; ARRAYS],
     /// What the uniform buffer holds, as `maps_ready` in `resolve.wgsl` says.
     ready: [u32; WORDS],
     /// Handles of maps that took the place of a blurrier one, by how many levels, and the frames since.
@@ -341,15 +341,15 @@ impl MapArrays {
                 let (row, rows, texels) = level_layout(texture.format, (texture.size >> level).max(1));
                 let (high, count) = (texels / rows, part.end - part.start);
                 gpu.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
+                    horizon_gpu::TexelCopyTextureInfo {
                         texture: array,
                         mip_level: level,
-                        origin: wgpu::Origin3d { x: 0, y: part.start * high, z: place.layer },
-                        aspect: wgpu::TextureAspect::All,
+                        origin: horizon_gpu::Origin3d { x: 0, y: part.start * high, z: place.layer },
+                        aspect: horizon_gpu::TextureAspect::All,
                     },
                     bytes,
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(count) },
-                    wgpu::Extent3d { width: texels, height: count * high, depth_or_array_layers: 1 },
+                    horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(count) },
+                    horizon_gpu::Extent3d { width: texels, height: count * high, depth_or_array_layers: 1 },
                 );
             }
             let bit = place.array * MAX_LAYERS as usize + place.layer as usize;
@@ -393,12 +393,12 @@ impl MapArrays {
         let mips = size.ilog2() + 1;
         let other = array_texture(gpu, &label, size, layers, mips, gpu_format(format, linear));
         if let Some((old, _)) = &self.arrays[array] {
-            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(&label) });
+            let mut encoder = gpu.device.create_command_encoder(&horizon_gpu::CommandEncoderDescriptor { label: Some(&label) });
             for mip_level in 0..mips {
                 let (_, _, texels) = level_layout(format, (size >> mip_level).max(1));
-                let from = wgpu::TexelCopyTextureInfo { mip_level, ..old.as_image_copy() };
-                let to = wgpu::TexelCopyTextureInfo { mip_level, ..other.as_image_copy() };
-                let extent = wgpu::Extent3d { width: texels, height: texels, depth_or_array_layers: have.min(layers) };
+                let from = horizon_gpu::TexelCopyTextureInfo { mip_level, ..old.as_image_copy() };
+                let to = horizon_gpu::TexelCopyTextureInfo { mip_level, ..other.as_image_copy() };
+                let extent = horizon_gpu::Extent3d { width: texels, height: texels, depth_or_array_layers: have.min(layers) };
                 encoder.copy_texture_to_texture(from, to, extent);
             }
             // Texels that were written to the old array before this and not yet submitted go first.

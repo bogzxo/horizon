@@ -13,7 +13,7 @@ pub(crate) use self::boxes::{LOOKUP, bindings, entries};
 pub use self::boxes::{Shown, draw_boxes};
 
 use horizon_nanite::gpu::GpuView;
-use wgpu::{BindingResource, ShaderStages, StorageTextureAccess, TextureUsages, TextureViewDimension};
+use horizon_gpu::{BindingResource, ShaderStages, StorageTextureAccess, TextureUsages, TextureViewDimension};
 
 use crate::api::{RenderWorld3D, View3D};
 use crate::at_once::{at_once, join};
@@ -46,12 +46,12 @@ const SOFTEN: usize = 8;
 
 /// How many levels of the pyramid a dispatch makes.
 const LEVELS_AT_ONCE: usize = 4;
-const fn near_level(binding: u32) -> wgpu::BindGroupLayoutEntry {
+const fn near_level(binding: u32) -> horizon_gpu::BindGroupLayoutEntry {
     storage_texture(binding, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)
 }
 
 /// What a pass that follows the rays reads and writes.
-const REFLECTED_GROUP: &[wgpu::BindGroupLayoutEntry] = &[
+const REFLECTED_GROUP: &[horizon_gpu::BindGroupLayoutEntry] = &[
     uniform::<GpuView>(0, C),
     texture_depth(1, C),
     texture_load(2, C),
@@ -129,14 +129,14 @@ pub const PASSES: &[PassDesc] = &[
 ];
 
 struct Stage {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::ComputePipeline,
+    layout: horizon_gpu::BindGroupLayout,
+    pipeline: horizon_gpu::ComputePipeline,
 }
 
 /// The pass in which pixels take turns, and the layout of its second group.
 struct TurnStage {
-    history: wgpu::BindGroupLayout,
-    pipeline: wgpu::ComputePipeline,
+    history: horizon_gpu::BindGroupLayout,
+    pipeline: horizon_gpu::ComputePipeline,
 }
 
 /// Made with the first view that mirrors anything.
@@ -146,17 +146,17 @@ struct Kit {
     in_turns: Option<TurnStage>,
     /// Made with the first view that softens the edges.
     soften: Option<Stage>,
-    sampler: wgpu::Sampler,
+    sampler: horizon_gpu::Sampler,
     /// Stands for the last picture where there is none.
-    black: wgpu::TextureView,
+    black: horizon_gpu::TextureView,
 }
 
 /// The pyramid, with a group for every four levels and what the screen covers of the first of them.
 struct Near {
     made_for: u64,
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    steps: Vec<(wgpu::BindGroup, [u32; 2])>,
+    texture: horizon_gpu::Texture,
+    view: horizon_gpu::TextureView,
+    steps: Vec<(horizon_gpu::BindGroup, [u32; 2])>,
 }
 
 struct Mirrored {
@@ -168,15 +168,15 @@ struct Mirrored {
     /// `spreads` of reflect.wgsl.
     spreads: Target,
     /// What the rays found, before `cs_soften` leaves it in `target`.
-    sharp: Option<(Target, wgpu::BindGroup)>,
+    sharp: Option<(Target, horizon_gpu::BindGroup)>,
 }
 
 /// What reads one picture of the last frame. TAA has two, which take turns.
 struct Last {
-    view: wgpu::TextureView,
-    blurs: Vec<(wgpu::BindGroup, [u32; 2])>,
+    view: horizon_gpu::TextureView,
+    blurs: Vec<(horizon_gpu::BindGroup, [u32; 2])>,
     /// For each of `ViewResources::indirect`.
-    reflect: [wgpu::BindGroup; 2],
+    reflect: [horizon_gpu::BindGroup; 2],
 }
 
 #[derive(Default)]
@@ -196,16 +196,16 @@ pub struct Probe {
     views: Vec<ViewState>,
 }
 
-fn compile(gpu: &Gpu, pass: &PassDesc, layouts: &[wgpu::BindGroupLayout]) -> wgpu::ComputePipeline {
-    let source = wgpu::ShaderSource::Wgsl(pass.source().into());
-    let module = crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source });
-    gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+fn compile(gpu: &Gpu, pass: &PassDesc, layouts: &[horizon_gpu::BindGroupLayout]) -> horizon_gpu::ComputePipeline {
+    let source = horizon_gpu::ShaderSource::Wgsl(pass.source().into());
+    let module = crate::trial::our_module(&gpu.device, horizon_gpu::ShaderModuleDescriptor { label: Some(pass.entry), source });
+    gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
         label: Some(pass.entry),
         layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
         module: &module,
         entry_point: Some(pass.entry),
         // A tile writes its shared memory before it reads it.
-        compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() },
+        compilation_options: horizon_gpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() },
         cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     })
 }
@@ -235,7 +235,7 @@ impl Kit {
     }
 
     /// What the rays leave their light in while the edges are softened, and what `cs_soften` reads.
-    fn sharp(&mut self, ctx: &FrameContext<'_>, target: &wgpu::TextureView, spreads: &wgpu::TextureView) -> (Target, wgpu::BindGroup) {
+    fn sharp(&mut self, ctx: &FrameContext<'_>, target: &horizon_gpu::TextureView, spreads: &horizon_gpu::TextureView) -> (Target, horizon_gpu::BindGroup) {
         use BindingResource::{Sampler, TextureView};
         let pass = &PASSES[SOFTEN];
         let stage = self.soften.get_or_insert_with(|| {
@@ -258,7 +258,7 @@ impl Kit {
         (sharp, group)
     }
 
-    fn group(&self, gpu: &Gpu, stage: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
+    fn group(&self, gpu: &Gpu, stage: usize, entries: &[(u32, BindingResource<'_>)]) -> horizon_gpu::BindGroup {
         bind(gpu, PASSES[stage].entry, &self.stages[stage].layout, entries)
     }
 
@@ -284,7 +284,7 @@ impl Kit {
         Near { made_for, texture: target.texture, view: target.view, steps }
     }
 
-    fn last(&self, ctx: &FrameContext<'_>, near: &Near, mirrored: &Mirrored, last: &wgpu::TextureView) -> Last {
+    fn last(&self, ctx: &FrameContext<'_>, near: &Near, mirrored: &Mirrored, last: &horizon_gpu::TextureView) -> Last {
         use BindingResource::{Sampler, TextureView};
         let texture = &mirrored.smaller.texture;
         let views: Vec<_> = (0..texture.mip_level_count()).map(|mip| level(texture, mip)).collect();
@@ -317,15 +317,15 @@ impl Kit {
         Last { view: last.clone(), blurs: blurs.collect(), reflect }
     }
 
-    fn run(&self, pass: &mut wgpu::ComputePass<'_>, stage: usize, group: &wgpu::BindGroup, [width, height]: [u32; 2]) {
+    fn run(&self, pass: &mut horizon_gpu::ComputePass<'_>, stage: usize, group: &horizon_gpu::BindGroup, [width, height]: [u32; 2]) {
         pass.set_pipeline(&self.stages[stage].pipeline);
         pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }
 }
 
-fn level(texture: &wgpu::Texture, mip: u32) -> wgpu::TextureView {
-    texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: mip, mip_level_count: Some(1), ..Default::default() })
+fn level(texture: &horizon_gpu::Texture, mip: u32) -> horizon_gpu::TextureView {
+    texture.create_view(&horizon_gpu::TextureViewDescriptor { base_mip_level: mip, mip_level_count: Some(1), ..Default::default() })
 }
 
 impl Probe {
@@ -440,10 +440,10 @@ impl Probe {
         }
         let last = last.and_then(|view| state.lasts.iter().find(|l| l.view == view));
         if last.is_none() {
-            let clear = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
-            ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let clear = horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT), store: horizon_gpu::StoreOp::Store };
+            ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("no reflections yet"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: &mirrored.target.view,
                     depth_slice: None,
                     resolve_target: None,

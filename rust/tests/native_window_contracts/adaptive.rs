@@ -89,15 +89,15 @@ impl ApplicationHandler for Probe {
             "logical_adapter={info:?} features={:?}",
             presenter.gpu.device.features()
         );
-        assert_eq!(info.backend, wgpu::Backend::Dx12);
-        assert_eq!(info.device_type, wgpu::DeviceType::DiscreteGpu);
+        assert_eq!(info.backend, horizon_gpu::Backend::Dx12);
+        assert_eq!(info.device_type, horizon_gpu::DeviceType::DiscreteGpu);
         assert!(info.name.contains("RTX 3060"));
         assert!(
             presenter
                 .gpu
                 .device
                 .features()
-                .contains(wgpu::Features::TIMESTAMP_QUERY)
+                .contains(horizon_gpu::Features::TIMESTAMP_QUERY)
         );
         self.engine.resize(presenter.size(), 1.);
         self.display = Some((presenter, window));

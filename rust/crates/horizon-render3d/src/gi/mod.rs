@@ -23,7 +23,7 @@ use std::time::Duration;
 use bytemuck::Zeroable;
 use horizon_graphics::own_shader;
 use horizon_nanite::gpu::GpuView;
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 pub use self::pace::FrameTime;
 use self::pace::Pace;
@@ -50,7 +50,7 @@ const FLAT: TextureViewDimension = TextureViewDimension::D2;
 const GATHER: &str = include_str!("gather.wgsl");
 const LOOKUP_TEXT: &str = include_str!("lookup.wgsl");
 /// What a view keeps of its surfaces for the next frame, see turns.wgsl.
-const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+const SURFACE_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::R32Uint;
 
 /// Tiles in a row of the image with the light, `COLUMNS` in gather.wgsl.
 const COLUMNS: u32 = 64;
@@ -72,10 +72,10 @@ pub const fn probe_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 5] {
 }
 
 /// Stands in for that group where a world has no probes.
-pub(crate) fn nobody(gpu: &Gpu, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler) -> wgpu::BindGroup {
+pub(crate) fn nobody(gpu: &Gpu, layout: &horizon_gpu::BindGroupLayout, sampler: &horizon_gpu::Sampler) -> horizon_gpu::BindGroup {
     let volumes = uniform_buffer(gpu, "no probe volumes", size_of::<GpuVolumes>() as u64);
     let [places, sight] = ["no places", "no sight"].map(|label| storage_buffer(gpu, label, 16));
-    let light = Target::new(gpu, "no probes", [1; 2], 1, HDR_FORMAT, wgpu::TextureUsages::empty());
+    let light = Target::new(gpu, "no probes", [1; 2], 1, HDR_FORMAT, horizon_gpu::TextureUsages::empty());
     let entries = [
         (0, volumes.as_entire_binding()),
         (1, BindingResource::TextureView(&light.view)),
@@ -98,7 +98,7 @@ const GATHER_PASS: PassDesc = PassDesc {
         BindGroupLayoutEntry {
             binding: 2,
             visibility: C,
-            ty: wgpu::BindingType::StorageTexture {
+            ty: horizon_gpu::BindingType::StorageTexture {
                 access: StorageTextureAccess::WriteOnly,
                 format: HDR_FORMAT,
                 view_dimension: TextureViewDimension::D2Array,
@@ -174,7 +174,7 @@ pub const PASSES: &[PassDesc] = &[
                 BindGroupLayoutEntry {
                     binding: 12,
                     visibility: C,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::NonFiltering),
                     count: None,
                 },
             ],
@@ -188,7 +188,7 @@ pub const PASSES: &[PassDesc] = &[
         max_storage: 0,
         shader: &[include_str!("ease.wgsl")],
         groups: &[&[
-            texture(1, ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }, TextureViewDimension::D2Array),
+            texture(1, ShaderStages::FRAGMENT, horizon_gpu::TextureSampleType::Float { filterable: false }, TextureViewDimension::D2Array),
             uniform::<ease::GpuParts>(2, ShaderStages::FRAGMENT),
         ]],
     },
@@ -216,8 +216,8 @@ const SETTLED: &[(&str, f64)] = &[("SOME_DARK", 0.0)];
 
 #[derive(Clone)]
 struct Stage {
-    pipeline: wgpu::ComputePipeline,
-    layouts: Vec<wgpu::BindGroupLayout>,
+    pipeline: horizon_gpu::ComputePipeline,
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
 }
 
 /// The pipelines by which a pixel asks the probes.
@@ -241,14 +241,14 @@ impl Stage {
         Self::with(gpu, pass, pass.bind_group_layouts(&gpu.device), &[])
     }
 
-    fn with(gpu: &Gpu, pass: &PassDesc, layouts: Vec<wgpu::BindGroupLayout>, constants: &[(&str, f64)]) -> Self {
+    fn with(gpu: &Gpu, pass: &PassDesc, layouts: Vec<horizon_gpu::BindGroupLayout>, constants: &[(&str, f64)]) -> Self {
         let module = own_shader(&gpu.device, pass.module());
-        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some(pass.entry),
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
             module: &module,
             entry_point: Some(pass.entry),
-            compilation_options: wgpu::PipelineCompilationOptions {
+            compilation_options: horizon_gpu::PipelineCompilationOptions {
                 constants,
                 // turns.wgsl clears the one word it needs by itself then, in place of all of them one after the other.
                 zero_initialize_workgroup_memory: pass.entry != PASSES[TURNS].entry || !crate::trial::TURN_READS.on(),
@@ -271,7 +271,7 @@ struct Field {
     /// from bounce to bounce without delay.
     light: Target,
     /// Those layers one by one.
-    layers: Vec<wgpu::TextureView>,
+    layers: Vec<horizon_gpu::TextureView>,
     /// The sum of all parts, and the light on its way from there to `shown`. Only while light eases, see [`Gi::eases`].
     eased: Option<[Target; 2]>,
     /// What the views see, the sum of all parts as they count now.
@@ -290,31 +290,31 @@ struct Field {
     /// Where the light of this frame isn't that of the frames before.
     jumps: Jumps,
     /// How far each probe was moved, and 1 for one that counts. See `probe_places` in gi.wgsl.
-    places: wgpu::Buffer,
-    sight: wgpu::Buffer,
+    places: horizon_gpu::Buffer,
+    sight: horizon_gpu::Buffer,
 }
 
 impl Field {
     fn new(gpu: &Gpu, generation: u64, grids: Vec<Grid>, held: Held) -> Self {
         let probes: u32 = grids.iter().map(Grid::len).sum();
         let rows = probes.div_ceil(COLUMNS).max(1);
-        let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let usage = horizon_gpu::TextureUsages::STORAGE_BINDING | horizon_gpu::TextureUsages::COPY_DST;
         let size = [COLUMNS * TILE, rows * TILE];
         let places = storage_buffer(gpu, "places of the probes", u64::from(probes.max(1)) * 16);
         gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&vec![[0.0f32, 0.0, 0.0, -1.0 - work::UNTOLD]; probes as usize]));
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
             label: Some("light of the probes"),
-            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: held.layers() },
+            size: horizon_gpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: held.layers() },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: horizon_gpu::TextureDimension::D2,
             format: HDR_FORMAT,
-            usage: usage | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            usage: usage | horizon_gpu::TextureUsages::TEXTURE_BINDING | horizon_gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
         let view = |dimension, base_array_layer, count| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
+            texture.create_view(&horizon_gpu::TextureViewDescriptor {
                 dimension: Some(dimension),
                 base_array_layer,
                 array_layer_count: Some(count),
@@ -334,7 +334,7 @@ impl Field {
             light,
             layers,
             eased: None,
-            shown: Target::new(gpu, "light of the probes on show", size, 1, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            shown: Target::new(gpu, "light of the probes on show", size, 1, HDR_FORMAT, horizon_gpu::TextureUsages::RENDER_ATTACHMENT),
             added: None,
             steps: false,
             behind: Behind::default(),
@@ -356,7 +356,7 @@ struct ViewState {
     target: Target,
     /// The other of two images, while pixels take turns.
     second: Option<Target>,
-    groups: [wgpu::BindGroup; 2],
+    groups: [horizon_gpu::BindGroup; 2],
     turns: Option<Turns>,
 }
 
@@ -364,7 +364,7 @@ struct ViewState {
 struct Turns {
     /// Group 0 with the light and the surfaces of two frames. The first one writes `target` and reads `second`, the other one the
     /// other way round.
-    groups: [wgpu::BindGroup; 2],
+    groups: [horizon_gpu::BindGroup; 2],
     /// Which of them the last frame had. While the camera stands still it stays the same.
     now: usize,
     /// That frame, where its camera was, and whether it was behind a cover.
@@ -379,7 +379,7 @@ pub struct Gi {
     waits: bool,
     /// The one for turns, for the time in which all probes have their light, see [`SETTLED`]. Until it is made the other one does the same.
     settled: Late<Stage>,
-    sampler: Option<wgpu::Sampler>,
+    sampler: Option<horizon_gpu::Sampler>,
     field: Option<Field>,
     generations: u64,
     /// Not here while it draws, because the faces go through this folder too.
@@ -593,7 +593,7 @@ impl Gi {
         let Some(field) = self.field.as_ref().filter(|_| on) else {
             // Lighting takes the sky wherever this image is a single texel.
             if self.views[ctx.view_index].take().is_some() {
-                let none = Target::new(ctx.gpu, "no indirect light", [1; 2], 1, HDR_FORMAT, wgpu::TextureUsages::empty()).view;
+                let none = Target::new(ctx.gpu, "no indirect light", [1; 2], 1, HDR_FORMAT, horizon_gpu::TextureUsages::empty()).view;
                 (ctx.targets.indirect, ctx.targets.indirect_now) = ([none.clone(), none], 0);
                 ctx.targets.probes = None;
                 ctx.targets.changed();
@@ -617,7 +617,7 @@ impl Gi {
                     (v.volumes, v.target, v.second)
                 }
                 _ => {
-                    let usage = wgpu::TextureUsages::STORAGE_BINDING;
+                    let usage = horizon_gpu::TextureUsages::STORAGE_BINDING;
                     let volumes = Input::of::<GpuVolumes>(ctx.gpu);
                     let target = shared.unwrap_or_else(|| Target::new(ctx.gpu, "indirect light", ctx.targets.size, 1, HDR_FORMAT, usage));
                     (volumes, target, None)
@@ -661,7 +661,7 @@ impl Gi {
         } else if view.turns.is_none() {
             let stage = in_turns.get_or_insert_with(|| Stage::new(ctx.gpu, &PASSES[TURNS]));
             let second = view.second.get_or_insert_with(|| {
-                Target::new(ctx.gpu, "indirect light of a frame", ctx.targets.size, 1, HDR_FORMAT, wgpu::TextureUsages::STORAGE_BINDING)
+                Target::new(ctx.gpu, "indirect light of a frame", ctx.targets.size, 1, HDR_FORMAT, horizon_gpu::TextureUsages::STORAGE_BINDING)
             });
             view.turns = Some(Turns::new(ctx, stage, [&view.target, second]));
         }
@@ -732,9 +732,9 @@ fn show(ctx: &mut FrameContext<'_>, target: &Target, second: Option<&Target>) {
 impl Turns {
     fn new(ctx: &FrameContext<'_>, stage: &Stage, light: [&Target; 2]) -> Self {
         use BindingResource::TextureView;
-        let usage = wgpu::TextureUsages::STORAGE_BINDING;
+        let usage = horizon_gpu::TextureUsages::STORAGE_BINDING;
         let surfaces = [0, 1].map(|_| Target::new(ctx.gpu, "surfaces of a frame", ctx.targets.size, 1, SURFACE_FORMAT, usage));
-        let nearest = ctx.gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() });
+        let nearest = ctx.gpu.device.create_sampler(&horizon_gpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() });
         let groups = [0, 1].map(|now: usize| {
             let before = 1 - now;
             let entries = [

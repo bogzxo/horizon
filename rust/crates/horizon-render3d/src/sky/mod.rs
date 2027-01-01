@@ -6,7 +6,7 @@ pub(crate) mod bolt;
 mod tests;
 
 use horizon_nanite::gpu::{GpuEnvironment, GpuView, SKY_NONE};
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
 
 pub use self::atmosphere::{GpuSkyLight, SkyMaps};
 use crate::capture::view_slots;
@@ -23,10 +23,10 @@ const VF: ShaderStages = ShaderStages::VERTEX_FRAGMENT;
 
 /// `texture_2d<f32>` that is read with a filter.
 pub(crate) const fn texture_smooth(binding: u32, stages: ShaderStages, dimension: TextureViewDimension) -> BindGroupLayoutEntry {
-    texture(binding, stages, wgpu::TextureSampleType::Float { filterable: true }, dimension)
+    texture(binding, stages, horizon_gpu::TextureSampleType::Float { filterable: true }, dimension)
 }
 pub(crate) const fn filtering(binding: u32, stages: ShaderStages) -> BindGroupLayoutEntry {
-    let ty = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+    let ty = horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering);
     BindGroupLayoutEntry { binding, visibility: stages, ty, count: None }
 }
 
@@ -63,28 +63,28 @@ const DRAW: PassDesc = PassDesc {
 pub(crate) fn over_hdr(
     gpu: &Gpu,
     pass: &PassDesc,
-    module: &wgpu::ShaderModule,
-    layouts: &[wgpu::BindGroupLayout],
-    depth_compare: wgpu::CompareFunction,
-    keep: wgpu::BlendFactor,
+    module: &horizon_gpu::ShaderModule,
+    layouts: &[horizon_gpu::BindGroupLayout],
+    depth_compare: horizon_gpu::CompareFunction,
+    keep: horizon_gpu::BlendFactor,
     constants: &[(&str, f64)],
-) -> wgpu::RenderPipeline {
-    let add = |dst_factor| wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
+) -> horizon_gpu::RenderPipeline {
+    let add = |dst_factor| horizon_gpu::BlendComponent {
+        src_factor: horizon_gpu::BlendFactor::One,
         dst_factor,
-        operation: wgpu::BlendOperation::Add,
+        operation: horizon_gpu::BlendOperation::Add,
     };
-    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
         label: Some(pass.entry),
         layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
-        vertex: wgpu::VertexState {
+        vertex: horizon_gpu::VertexState {
             module,
             entry_point: Some(pass.entry),
             compilation_options: Default::default(),
             buffers: &[],
         },
         primitive: Default::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
+        depth_stencil: Some(horizon_gpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(false),
             depth_compare: Some(depth_compare),
@@ -92,14 +92,14 @@ pub(crate) fn over_hdr(
             bias: Default::default(),
         }),
         multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(horizon_gpu::FragmentState {
             module,
             entry_point: Some(pass.also[0]),
-            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
-            targets: &[Some(wgpu::ColorTargetState {
+            compilation_options: horizon_gpu::PipelineCompilationOptions { constants, ..Default::default() },
+            targets: &[Some(horizon_gpu::ColorTargetState {
                 format: HDR_FORMAT,
-                blend: Some(wgpu::BlendState { color: add(keep), alpha: add(wgpu::BlendFactor::One) }),
-                write_mask: wgpu::ColorWrites::COLOR,
+                blend: Some(horizon_gpu::BlendState { color: add(keep), alpha: add(horizon_gpu::BlendFactor::One) }),
+                write_mask: horizon_gpu::ColorWrites::COLOR,
             })],
         }),
         multiview_mask: None,
@@ -109,20 +109,20 @@ pub(crate) fn over_hdr(
 
 /// The pass that goes with [`over_hdr`].
 pub(crate) fn begin_over_hdr<'e>(
-    encoder: &'e mut wgpu::CommandEncoder,
+    encoder: &'e mut horizon_gpu::CommandEncoder,
     targets: &ViewResources,
     label: &str,
-) -> wgpu::RenderPass<'e> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+) -> horizon_gpu::RenderPass<'e> {
+    encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
         label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
             view: &targets.hdr.view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store },
         })],
         // Without operations the depth is read only, so the shader may load it as well.
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+        depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
             view: &targets.depth.view,
             depth_ops: None,
             stencil_ops: None,
@@ -134,31 +134,31 @@ pub(crate) fn begin_over_hdr<'e>(
 pub(crate) fn bind(
     gpu: &Gpu,
     label: &str,
-    layout: &wgpu::BindGroupLayout,
+    layout: &horizon_gpu::BindGroupLayout,
     entries: &[(u32, BindingResource<'_>)],
-) -> wgpu::BindGroup {
+) -> horizon_gpu::BindGroup {
     let entries: Vec<_> =
-        entries.iter().map(|(binding, r)| wgpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
-    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout, entries: &entries })
+        entries.iter().map(|(binding, r)| horizon_gpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
+    gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: Some(label), layout, entries: &entries })
 }
 
 pub(crate) const TABLE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// Draws the sky from the tables in `SceneResources::sky`.
 pub struct Sky {
-    layouts: Vec<wgpu::BindGroupLayout>,
-    pipeline: wgpu::RenderPipeline,
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
+    pipeline: horizon_gpu::RenderPipeline,
     /// With the generations of the scene and of the view, by view.
-    views: Vec<Option<([u64; 2], wgpu::BindGroup)>>,
+    views: Vec<Option<([u64; 2], horizon_gpu::BindGroup)>>,
     /// By view, and whether there is a bolt in it. A new buffer is full of zeros, which is none.
-    bolts: Vec<(wgpu::Buffer, bool)>,
-    maps: Option<(u64, wgpu::BindGroup)>,
+    bolts: Vec<(horizon_gpu::Buffer, bool)>,
+    maps: Option<(u64, horizon_gpu::BindGroup)>,
 }
 
 impl Sky {
     pub fn new(gpu: &Gpu) -> Self {
         let layouts = DRAW.bind_group_layouts(&gpu.device);
-        let (nearer, lost) = (wgpu::CompareFunction::GreaterEqual, wgpu::BlendFactor::OneMinusSrcAlpha);
+        let (nearer, lost) = (horizon_gpu::CompareFunction::GreaterEqual, horizon_gpu::BlendFactor::OneMinusSrcAlpha);
         let module = gpu.device.create_shader_module(DRAW.module());
         Self { pipeline: over_hdr(gpu, &DRAW, &module, &layouts, nearer, lost, &[]), layouts, views: vec![], bolts: vec![], maps: None }
     }

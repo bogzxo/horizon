@@ -3,7 +3,7 @@ use horizon_graphics::effects::{
     PostContext as GraphicsPostContext, PostEffect as GraphicsPostEffect, blit,
 };
 use horizon_graphics::{
-    GraphicsDevice, GraphicsError, RenderTarget, TONE_MAP_WGSL, ToneMap, wgpu,
+    GraphicsDevice, GraphicsError, RenderTarget, TONE_MAP_WGSL, ToneMap,
 };
 
 use super::post::{PostContext, PostPass2D};
@@ -160,20 +160,20 @@ struct DrawUniforms {
 }
 
 struct ExposureGpu {
-    device: wgpu::Device,
-    format: wgpu::TextureFormat,
-    measure_layout: wgpu::BindGroupLayout,
-    measure_pipeline: wgpu::ComputePipeline,
-    measure_uniform: wgpu::Buffer,
-    draw_layout: wgpu::BindGroupLayout,
-    draw_pipeline: wgpu::RenderPipeline,
-    draw_uniform: wgpu::Buffer,
-    sampler: wgpu::Sampler,
-    adapted: wgpu::Buffer,
+    device: horizon_gpu::Device,
+    format: horizon_gpu::TextureFormat,
+    measure_layout: horizon_gpu::BindGroupLayout,
+    measure_pipeline: horizon_gpu::ComputePipeline,
+    measure_uniform: horizon_gpu::Buffer,
+    draw_layout: horizon_gpu::BindGroupLayout,
+    draw_pipeline: horizon_gpu::RenderPipeline,
+    draw_uniform: horizon_gpu::Buffer,
+    sampler: horizon_gpu::Sampler,
+    adapted: horizon_gpu::Buffer,
 }
 
 impl ExposureGpu {
-    fn new(gpu: &GraphicsDevice, format: wgpu::TextureFormat) -> Result<Self, GraphicsError> {
+    fn new(gpu: &GraphicsDevice, format: horizon_gpu::TextureFormat) -> Result<Self, GraphicsError> {
         let device = &gpu.device;
         if device.limits().max_storage_buffers_per_shader_stage < 1 {
             return Err(GraphicsError::Readback(
@@ -181,44 +181,44 @@ impl ExposureGpu {
             ));
         }
 
-        let measure_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let measure_shader = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("Horizon exposure measure"),
-            source: wgpu::ShaderSource::Wgsl(EXPOSURE_MEASURE_WGSL.into()),
+            source: horizon_gpu::ShaderSource::Wgsl(EXPOSURE_MEASURE_WGSL.into()),
         });
-        let measure_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let measure_layout = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some("Horizon exposure measure bgl"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::COMPUTE,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: horizon_gpu::ShaderStages::COMPUTE,
+                    ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: horizon_gpu::ShaderStages::COMPUTE,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    visibility: horizon_gpu::ShaderStages::COMPUTE,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Storage { read_only: false },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -227,12 +227,12 @@ impl ExposureGpu {
             ],
         });
         let measure_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
                 label: Some("Horizon exposure measure layout"),
                 bind_group_layouts: &[Some(&measure_layout)],
                 immediate_size: 0,
             });
-        let measure_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let measure_pipeline = device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some("Horizon exposure measure"),
             layout: Some(&measure_pipeline_layout),
             module: &measure_shader,
@@ -241,44 +241,44 @@ impl ExposureGpu {
             cache: crate::graphics::pipeline_store::of(device).cache(),
         });
 
-        let draw_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let draw_shader = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("Horizon exposure draw"),
-            source: wgpu::ShaderSource::Wgsl(format!("{TONE_MAP_WGSL}{EXPOSURE_DRAW_WGSL}").into()),
+            source: horizon_gpu::ShaderSource::Wgsl(format!("{TONE_MAP_WGSL}{EXPOSURE_DRAW_WGSL}").into()),
         });
-        let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let draw_layout = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some("Horizon exposure draw bgl"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -286,61 +286,61 @@ impl ExposureGpu {
                 },
             ],
         });
-        let draw_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let draw_pipeline_layout = device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
             label: Some("Horizon exposure draw layout"),
             bind_group_layouts: &[Some(&draw_layout)],
             immediate_size: 0,
         });
-        let draw_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let draw_pipeline = device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some("Horizon exposure draw"),
             layout: Some(&draw_pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &draw_shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &draw_shader,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(horizon_gpu::ColorTargetState {
                     format,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: horizon_gpu::ColorWrites::ALL,
                 })],
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: horizon_gpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: horizon_gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: crate::graphics::pipeline_store::of(device).cache(),
         });
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = device.create_sampler(&horizon_gpu::SamplerDescriptor {
             label: Some("Horizon exposure sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: horizon_gpu::AddressMode::ClampToEdge,
+            address_mode_v: horizon_gpu::AddressMode::ClampToEdge,
+            mag_filter: horizon_gpu::FilterMode::Linear,
+            min_filter: horizon_gpu::FilterMode::Linear,
             ..Default::default()
         });
-        let measure_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        let measure_uniform = device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("Horizon exposure measure uniforms"),
             size: size_of::<MeasureUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let draw_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        let draw_uniform = device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("Horizon exposure draw uniforms"),
             size: size_of::<DrawUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let adapted = device.create_buffer(&wgpu::BufferDescriptor {
+        let adapted = device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("Horizon exposure adapted"),
             size: 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::STORAGE | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let initial: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
@@ -404,7 +404,7 @@ impl ExposureEffect {
     fn ensure_gpu(
         &mut self,
         gpu: &GraphicsDevice,
-        format: wgpu::TextureFormat,
+        format: horizon_gpu::TextureFormat,
     ) -> Result<&ExposureGpu, GraphicsError> {
         let rebuild = self
             .gpu
@@ -490,29 +490,29 @@ impl GraphicsPostEffect for ExposureEffect {
             let measure_bg = ctx
                 .gpu
                 .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
+                .create_bind_group(&horizon_gpu::BindGroupDescriptor {
                     label: Some("Horizon exposure measure"),
                     layout: &gpu_res.measure_layout,
                     entries: &[
-                        wgpu::BindGroupEntry {
+                        horizon_gpu::BindGroupEntry {
                             binding: 0,
-                            resource: wgpu::BindingResource::TextureView(ctx.source.view()),
+                            resource: horizon_gpu::BindingResource::TextureView(ctx.source.view()),
                         },
-                        wgpu::BindGroupEntry {
+                        horizon_gpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&gpu_res.sampler),
+                            resource: horizon_gpu::BindingResource::Sampler(&gpu_res.sampler),
                         },
-                        wgpu::BindGroupEntry {
+                        horizon_gpu::BindGroupEntry {
                             binding: 2,
                             resource: gpu_res.measure_uniform.as_entire_binding(),
                         },
-                        wgpu::BindGroupEntry {
+                        horizon_gpu::BindGroupEntry {
                             binding: 3,
                             resource: gpu_res.adapted.as_entire_binding(),
                         },
                     ],
                 });
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut cpass = encoder.begin_compute_pass(&horizon_gpu::ComputePassDescriptor {
                 label: Some("Horizon exposure measure"),
                 timestamp_writes: None,
             });
@@ -524,38 +524,38 @@ impl GraphicsPostEffect for ExposureEffect {
         let draw_bg = ctx
             .gpu
             .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
+            .create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("Horizon exposure draw"),
                 layout: &gpu_res.draw_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(ctx.source.view()),
+                        resource: horizon_gpu::BindingResource::TextureView(ctx.source.view()),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&gpu_res.sampler),
+                        resource: horizon_gpu::BindingResource::Sampler(&gpu_res.sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 2,
                         resource: gpu_res.draw_uniform.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 3,
                         resource: gpu_res.adapted.as_entire_binding(),
                     },
                 ],
             });
         {
-            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut rpass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("Horizon exposure draw"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: ctx.output.view(),
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: horizon_gpu::Operations {
+                        load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT),
+                        store: horizon_gpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()

@@ -11,7 +11,7 @@
 //!   not fit rather than make the caller wait for a disk or a terminal. [`FileSink`] caps its file and rotates it.
 //! - Native builds write to stdout/stderr and a file from a writer thread, browser builds write to the JS console,
 //!   there is no thread to spawn there so the console sink is called directly (the console does not block).
-//! - [`install_log_facade`] routes the `log` crate (wgpu, naga, winit, ..) into the same logger.
+//! - [`install_log_facade`] routes the `log` crate (horizon_gpu, naga, winit, ..) into the same logger.
 //!
 //! Differences from `Horizon/Logging`: levels `Trace` and `Debug` sit below `Info` for the facade, the global logger
 //! writes only to the console unless the host adds a [`FileSink`] (a library creating `debug.log` in the working
@@ -974,7 +974,7 @@ static BRIDGE: FacadeBridge = FacadeBridge;
 
 pub use log::LevelFilter;
 
-/// Routes the `log` crate (wgpu, naga, winit and the rest) into the global logger. `max_level` bounds what the
+/// Routes the `log` crate (horizon_gpu, naga, winit and the rest) into the global logger. `max_level` bounds what the
 /// facade lets through at all, `LevelFilter::Info` keeps a chatty dependency from flooding the ring. Fails if some
 /// other logger was installed first.
 pub fn install_log_facade(max_level: LevelFilter) -> Result<(), log::SetLoggerError> {

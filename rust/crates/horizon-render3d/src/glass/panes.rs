@@ -11,38 +11,38 @@ pub const LEAST: f32 = 0.25;
 /// The pipelines, which stay when a world without glass lets go of everything else.
 #[derive(Clone)]
 pub struct Stages {
-    layouts: [Vec<wgpu::BindGroupLayout>; 3],
-    args: wgpu::ComputePipeline,
-    list: wgpu::ComputePipeline,
-    draw: wgpu::RenderPipeline,
+    layouts: [Vec<horizon_gpu::BindGroupLayout>; 3],
+    args: horizon_gpu::ComputePipeline,
+    list: horizon_gpu::ComputePipeline,
+    draw: horizon_gpu::RenderPipeline,
 }
 
 pub struct Panes {
     stages: Stages,
     /// The clusters, and the arguments of the list and of the draw.
-    buffers: [wgpu::Buffer; 3],
-    visibility: wgpu::TextureView,
-    pub depth: wgpu::TextureView,
-    no_layer: wgpu::TextureView,
+    buffers: [horizon_gpu::Buffer; 3],
+    visibility: horizon_gpu::TextureView,
+    pub depth: horizon_gpu::TextureView,
+    no_layer: horizon_gpu::TextureView,
     /// With the generations of the scene and of the face.
-    groups: Option<([u64; 2], [wgpu::BindGroup; 5])>,
+    groups: Option<([u64; 2], [horizon_gpu::BindGroup; 5])>,
 }
 
 /// What stands for the depth of a world without glass, a single texel.
-pub fn no_depth(gpu: &Gpu) -> wgpu::TextureView {
-    make_texture(gpu, "no glass", [1; 2], [1; 2], DEPTH_FORMAT, wgpu::TextureUsages::empty()).create_view(&Default::default())
+pub fn no_depth(gpu: &Gpu) -> horizon_gpu::TextureView {
+    make_texture(gpu, "no glass", [1; 2], [1; 2], DEPTH_FORMAT, horizon_gpu::TextureUsages::empty()).create_view(&Default::default())
 }
 
 impl Stages {
     pub fn new(gpu: &Gpu) -> Self {
         let layouts = [ARGS_STAGE, LIST_STAGE, DRAW_STAGE].map(|stage| PASSES[stage].bind_group_layouts(&gpu.device));
         let module = |pass: &PassDesc, source: String| {
-            let source = wgpu::ShaderSource::Wgsl(source.into());
-            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source })
+            let source = horizon_gpu::ShaderSource::Wgsl(source.into());
+            gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor { label: Some(pass.entry), source })
         };
         let compute = |stage: usize| {
             let pass = &PASSES[stage];
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[stage])),
                 module: &module(pass, pass.source().to_string()),
@@ -69,10 +69,10 @@ impl Panes {
     }
 
     pub fn new(gpu: &Gpu, side: u32, stages: &Stages) -> Self {
-        use wgpu::{BufferUsages as B, TextureUsages as U};
+        use horizon_gpu::{BufferUsages as B, TextureUsages as U};
         let arguments = |label| {
             let usage = B::STORAGE | B::INDIRECT;
-            gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false })
+            gpu.device.create_buffer(&horizon_gpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false })
         };
         let image = |label, format| {
             make_texture(gpu, label, [side; 2], [1; 2], format, U::RENDER_ATTACHMENT).create_view(&Default::default())
@@ -106,17 +106,17 @@ impl Panes {
         pass.set_pipeline(&self.stages.list);
         pass.set_bind_group(0, list, &[]);
         pass.dispatch_workgroups_indirect(&self.buffers[1], 0);
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("nearest pane"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: &self.visibility,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Discard },
+                ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT), store: horizon_gpu::StoreOp::Discard },
             })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
                 view: &self.depth,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                depth_ops: Some(horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(0.0), store: horizon_gpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
             ..Default::default()
@@ -133,12 +133,12 @@ impl Panes {
         self.groups.take_if(|(made_for, _)| made_for[0] != scene.generation());
     }
 
-    fn bind(&self, ctx: &FrameContext<'_>) -> [wgpu::BindGroup; 5] {
+    fn bind(&self, ctx: &FrameContext<'_>) -> [horizon_gpu::BindGroup; 5] {
         use BindingResource::TextureView;
         let scene = &*ctx.scene;
         let [clusters, list_args, draw_args] = &self.buffers;
         let layouts = &self.stages.layouts;
-        let group = |layout: &wgpu::BindGroupLayout, list: &[(u32, &wgpu::Buffer)]| {
+        let group = |layout: &horizon_gpu::BindGroupLayout, list: &[(u32, &horizon_gpu::Buffer)]| {
             let entries: Vec<_> = list.iter().map(|(at, buffer)| (*at, buffer.as_entire_binding())).collect();
             bind(ctx.gpu, "panes", layout, &entries)
         };

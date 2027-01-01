@@ -8,7 +8,7 @@ use horizon_nanite::format::parents_of;
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::TriMesh;
 use horizon_nanite::{NaniteMesh, bvh_levels, gpu_mesh, rooms};
-use wgpu::{BindGroupLayoutEntry, ShaderStages};
+use horizon_gpu::{BindGroupLayoutEntry, ShaderStages};
 
 use super::super::*;
 use crate::cull::Cull;
@@ -29,7 +29,7 @@ const ONLY: &str = "HORIZON_GPU_TEST_ONLY";
 pub fn each(test: &str, run: impl FnOnce(&'static str, Gpu)) {
     assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
     if std::env::var(ONLY).is_ok_and(|only| only.starts_with("DX12")) {
-        crate::trial::begins_on(wgpu::Backend::Dx12);
+        crate::trial::begins_on(horizon_gpu::Backend::Dx12);
     }
     crate::trial::look();
     if let Ok(only) = std::env::var(ONLY) {
@@ -57,26 +57,26 @@ pub fn each(test: &str, run: impl FnOnce(&'static str, Gpu)) {
 }
 
 pub fn device(name: &str) -> Gpu {
-    let mut description = wgpu::InstanceDescriptor::new_without_display_handle();
+    let mut description = horizon_gpu::InstanceDescriptor::new_without_display_handle();
     description.backends = match name {
-        "Vulkan" => wgpu::Backends::VULKAN,
-        "Metal" => wgpu::Backends::METAL,
-        _ => wgpu::Backends::DX12,
+        "Vulkan" => horizon_gpu::Backends::VULKAN,
+        "Metal" => horizon_gpu::Backends::METAL,
+        _ => horizon_gpu::Backends::DX12,
     };
     if name.ends_with("DXC") {
         let dxc_path = std::env::var("HORIZON_DXC").expect("HORIZON_DXC names a dxcompiler.dll");
-        description.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc { dxc_path };
+        description.backend_options.dx12.shader_compiler = horizon_gpu::Dx12Compiler::DynamicDxc { dxc_path };
     }
-    let instance = wgpu::Instance::new(description);
-    let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
+    let instance = horizon_gpu::Instance::new(description);
+    let options = horizon_gpu::RequestAdapterOptions { power_preference: horizon_gpu::PowerPreference::HighPerformance, ..Default::default() };
     let adapter = pollster::block_on(instance.request_adapter(&options)).expect(name);
     let info = adapter.get_info();
     // The limits of core WebGPU, and timestamps for the test that measures.
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let (device, queue) = pollster::block_on(adapter.request_device(&horizon_gpu::DeviceDescriptor {
         label: Some(name),
         required_features: adapter.features()
-            & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
-        required_limits: wgpu::Limits::default(),
+            & (horizon_gpu::Features::TIMESTAMP_QUERY | horizon_gpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
+        required_limits: horizon_gpu::Limits::default(),
         ..Default::default()
     }))
     .expect(name);
@@ -84,7 +84,7 @@ pub fn device(name: &str) -> Gpu {
     Gpu { device, queue, caps: Caps3D::default(), inputs: Default::default(), start: Default::default() }
 }
 
-pub fn read<T: Pod>(gpu: &Gpu, buffer: &wgpu::Buffer, first: u64, count: u64) -> Vec<T> {
+pub fn read<T: Pod>(gpu: &Gpu, buffer: &horizon_gpu::Buffer, first: u64, count: u64) -> Vec<T> {
     let size = size_of::<T>() as u64;
     let staging = staging(gpu, count * size);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -92,13 +92,13 @@ pub fn read<T: Pod>(gpu: &Gpu, buffer: &wgpu::Buffer, first: u64, count: u64) ->
     gpu.queue.submit([encoder.finish()]);
     mapped(gpu, &staging)
 }
-fn staging(gpu: &Gpu, size: u64) -> wgpu::Buffer {
-    let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
-    gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("read back"), size, usage, mapped_at_creation: false })
+fn staging(gpu: &Gpu, size: u64) -> horizon_gpu::Buffer {
+    let usage = horizon_gpu::BufferUsages::MAP_READ | horizon_gpu::BufferUsages::COPY_DST;
+    gpu.device.create_buffer(&horizon_gpu::BufferDescriptor { label: Some("read back"), size, usage, mapped_at_creation: false })
 }
-fn mapped<T: Pod>(gpu: &Gpu, staging: &wgpu::Buffer) -> Vec<T> {
-    staging.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
-    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+fn mapped<T: Pod>(gpu: &Gpu, staging: &horizon_gpu::Buffer) -> Vec<T> {
+    staging.slice(..).map_async(horizon_gpu::MapMode::Read, |r| r.unwrap());
+    gpu.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
     bytemuck::pod_collect_to_vec(&staging.slice(..).get_mapped_range().unwrap()[..])
 }
 
@@ -171,7 +171,7 @@ pub struct Rig {
     generations: u64,
     /// Work beside the shadow pages while they are measured. With so little to do the GPU would lower its clock,
     /// which it doesn't in a game.
-    busy: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
+    busy: Option<(horizon_gpu::ComputePipeline, horizon_gpu::BindGroup)>,
 }
 
 pub fn cook(mesh: &TriMesh) -> NaniteMesh {
@@ -440,7 +440,7 @@ impl Rig {
     }
     /// Takes the time of this many frames from now on, with one camera.
     pub fn measure(&mut self, frames: u32) {
-        let desc = wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: frames * MARKS };
+        let desc = horizon_gpu::QuerySetDescriptor { label: None, ty: horizon_gpu::QueryType::Timestamp, count: frames * MARKS };
         self.shadow.times = Some((self.gpu.device.create_query_set(&desc), 0));
         let device = &self.gpu.device;
         self.busy.get_or_insert_with(|| {
@@ -450,11 +450,11 @@ impl Rig {
                     for (var i = 0u; i < 20000u; i++) { x = fract(x * 1.37 + 0.11); }
                     out[id.x] = x;
                 }";
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let module = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
                 label: None,
-                source: wgpu::ShaderSource::Wgsl(source.into()),
+                source: horizon_gpu::ShaderSource::Wgsl(source.into()),
             });
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let pipeline = device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some("busy"),
                 layout: None,
                 module: &module,
@@ -465,15 +465,15 @@ impl Rig {
             let out = storage_buffer(&self.gpu, "busy", 65_536 * 4);
             let entries = [BindGroupEntry { binding: 0, resource: out.as_entire_binding() }];
             let layout = &pipeline.get_bind_group_layout(0);
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries });
+            let group = device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: None, layout, entries: &entries });
             (pipeline, group)
         });
     }
     /// Milliseconds each of these frames took: all of it, finding the pages, finding the clusters, and drawing.
     pub fn times(&self) -> Vec<[f32; 4]> {
         let (set, count) = self.shadow.times.as_ref().unwrap();
-        let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
-        let desc = wgpu::BufferDescriptor { label: Some("times"), size: u64::from(*count) * 8, usage, mapped_at_creation: false };
+        let usage = horizon_gpu::BufferUsages::QUERY_RESOLVE | horizon_gpu::BufferUsages::COPY_SRC;
+        let desc = horizon_gpu::BufferDescriptor { label: Some("times"), size: u64::from(*count) * 8, usage, mapped_at_creation: false };
         let output = self.gpu.device.create_buffer(&desc);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         encoder.resolve_query_set(set, 0..*count, &output, 0);
@@ -599,10 +599,10 @@ impl Rig {
         let staging = staging(&self.gpu, u64::from(row * texture.height()));
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { aspect: wgpu::TextureAspect::DepthOnly, ..texture.as_image_copy() },
-            wgpu::TexelCopyBufferInfo {
+            horizon_gpu::TexelCopyTextureInfo { aspect: horizon_gpu::TextureAspect::DepthOnly, ..texture.as_image_copy() },
+            horizon_gpu::TexelCopyBufferInfo {
                 buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+                layout: horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
             },
             texture.size(),
         );
@@ -635,23 +635,23 @@ impl Rig {
         pages
     }
 
-    fn sampled(&self, layout: &wgpu::BindGroupLayout) -> wgpu::BindGroup {
+    fn sampled(&self, layout: &horizon_gpu::BindGroupLayout) -> horizon_gpu::BindGroup {
         let entries = sample_entries(&self.scene);
-        self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
+        self.gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: None, layout, entries: &entries })
     }
     fn run(&self, desc: &PassDesc, groups: [Vec<BindingResource<'_>>; 2], bindings: [&[u32]; 2], size: [u32; 2]) {
         let device = &self.gpu.device;
         let layouts = desc.bind_group_layouts(device);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some(desc.entry),
-            source: wgpu::ShaderSource::Wgsl(desc.source().into()),
+            source: horizon_gpu::ShaderSource::Wgsl(desc.source().into()),
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some(desc.entry),
             layout: Some(&desc.pipeline_layout(device, &layouts)),
             module: &module,
             entry_point: Some(desc.entry),
-            compilation_options: wgpu::PipelineCompilationOptions { constants: WITH_PLANTS, ..Default::default() },
+            compilation_options: horizon_gpu::PipelineCompilationOptions { constants: WITH_PLANTS, ..Default::default() },
             cache: None,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -661,10 +661,10 @@ impl Rig {
             let entries: Vec<_> =
                 bindings.iter().zip(group).map(|(binding, resource)| BindGroupEntry { binding: *binding, resource }).collect();
             let layout = &layouts[number];
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries });
+            let group = device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: None, layout, entries: &entries });
             pass.set_bind_group(number as u32, &group, &[]);
         }
-        let nothing = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layouts[2], entries: &[] });
+        let nothing = device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: None, layout: &layouts[2], entries: &[] });
         pass.set_bind_group(2, &nothing, &[]);
         pass.set_bind_group(3, &self.sampled(&layouts[3]), &[]);
         pass.dispatch_workgroups(size[0], size[1], 1);
@@ -672,7 +672,7 @@ impl Rig {
         self.gpu.queue.submit([encoder.finish()]);
     }
 
-    fn sun_uniform(&self, size: [u32; 2]) -> wgpu::Buffer {
+    fn sun_uniform(&self, size: [u32; 2]) -> horizon_gpu::Buffer {
         let sun = &self.world.environment;
         let [x, y, z] = sun.sun_direction.map(f32::to_bits);
         let words = [x, y, z, sun.sun_cos_radius.to_bits(), self.world.lights.len() as u32, size[0], size[1], self.frame];

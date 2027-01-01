@@ -3,7 +3,7 @@
 
 use horizon_render3d::frame::pass_table;
 use horizon_render3d::pass::PassDesc;
-use wgpu::naga;
+use horizon_gpu::naga;
 
 /// Whether only a device with more than core WebGPU draws with it. The renderer has another pass for each of these.
 fn needs_more(pass: &PassDesc) -> bool {

@@ -2577,7 +2577,7 @@ mod look_tests {
     #[test]
     fn the_card_decides_when_nobody_else_does() {
         use crate::graphics::Card;
-        use crate::graphics::wgpu::{Backend, DeviceType::*};
+        use crate::graphics::gpu::{Backend, DeviceType::*};
         let card = |kind, backend, gigabytes: Option<f32>| {
             let memory = gigabytes.map(|size| (size * 1e9) as u64);
             Quality3D::for_card(&Card { name: String::new(), kind, backend, memory })

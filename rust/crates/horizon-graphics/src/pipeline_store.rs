@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 pub(crate) const SETTING: &str = "HORIZON_SHADERS";
 const KIND: &str = "pipelines";
 /// Goes up when the file is put together in another way.
-const VERSION: &str = "wgpu 31.0.1, 1";
+const VERSION: &str = "Horizon Vulkan 1";
 const HASH: usize = 32;
 /// A file that would be longer is thrown away, and the next start begins a new one. What is in it never goes otherwise.
 const MOST: usize = 128 << 20;
@@ -70,8 +70,8 @@ fn folder() -> Option<PathBuf> {
 /// The pipelines of one device.
 #[derive(Debug)]
 pub(crate) struct Kept {
-    device: wgpu::Device,
-    cache: wgpu::PipelineCache,
+    device: horizon_gpu::Device,
+    cache: horizon_gpu::PipelineCache,
     file: Kind,
     work: Mutex<Work>,
     /// Held while the file is written.
@@ -103,7 +103,7 @@ impl Work {
 pub struct Making(Option<Arc<Kept>>);
 
 /// For the `cache` of a pipeline: `cache: pipeline_store::of(device).cache()`. There is none where the device keeps nothing.
-pub fn of(device: &wgpu::Device) -> Making {
+pub fn of(device: &horizon_gpu::Device) -> Making {
     let mut open = locked(&OPEN);
     open.retain(|kept| kept.strong_count() > 0);
     let kept = open.iter().filter_map(Weak::upgrade).find(|kept| kept.device == *device);
@@ -115,7 +115,7 @@ pub fn of(device: &wgpu::Device) -> Making {
 }
 
 impl Making {
-    pub fn cache(&self) -> Option<&wgpu::PipelineCache> {
+    pub fn cache(&self) -> Option<&horizon_gpu::PipelineCache> {
         self.0.as_ref().map(|kept| &kept.cache)
     }
 }
@@ -134,24 +134,24 @@ impl Drop for Making {
 }
 
 /// What a device needs so that its pipelines can be kept. Nothing where they aren't.
-pub(crate) fn feature(adapter: &wgpu::Adapter) -> wgpu::Features {
-    let wanted = wgpu::util::pipeline_cache_key(&adapter.get_info()).is_some() && (FOLDER.get().is_some() || std::env::var_os(SETTING).is_some());
-    if wanted { adapter.features() & wgpu::Features::PIPELINE_CACHE } else { wgpu::Features::empty() }
+pub(crate) fn feature(adapter: &horizon_gpu::Adapter) -> horizon_gpu::Features {
+    let wanted = horizon_gpu::util::pipeline_cache_key(&adapter.get_info()).is_some() && (FOLDER.get().is_some() || std::env::var_os(SETTING).is_some());
+    if wanted { adapter.features() & horizon_gpu::Features::PIPELINE_CACHE } else { horizon_gpu::Features::empty() }
 }
 
 impl Kept {
     /// `None` when the device keeps none, because of what it is or because there is no folder for it.
-    pub(crate) async fn open(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<Arc<Self>> {
-        if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+    pub(crate) async fn open(adapter: &horizon_gpu::Adapter, device: &horizon_gpu::Device) -> Option<Arc<Self>> {
+        if !device.features().contains(horizon_gpu::Features::PIPELINE_CACHE) {
             return None;
         }
         let begun = Instant::now();
         let folder = folder()?;
         fs::create_dir_all(&folder).ok()?;
         let info = adapter.get_info();
-        let file = Kind::new(&folder, &wgpu::util::pipeline_cache_key(&info)?, &format!("{}, {}", info.driver, info.driver_info));
+        let file = Kind::new(&folder, &horizon_gpu::util::pipeline_cache_key(&info)?, &format!("{}, {}", info.driver, info.driver_info));
         let found = file.read();
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = device.push_error_scope(horizon_gpu::ErrorFilter::Validation);
         // SAFETY: the data must be what `get_data` returned earlier. Only `Kind::write` makes these files, and only of that.
         // `Kind::read` gives nothing back unless the checksum in the file is that of the data together with the card, the
         // driver and the program, so neither half a file or one with other bytes gets here, nor one of another card or
@@ -159,7 +159,7 @@ impl Kept {
         // empty cache when they differ. The checksum doesn't keep out somebody who writes such a file on purpose. The folder
         // belongs to the user, and who can write there can start programs as them as well.
         let cache = unsafe {
-            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            device.create_pipeline_cache(&horizon_gpu::PipelineCacheDescriptor {
                 label: Some("kept pipelines"),
                 data: found.as_deref(),
                 fallback: true,

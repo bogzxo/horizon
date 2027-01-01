@@ -5,7 +5,7 @@ use std::mem::offset_of;
 
 use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{BIN_SOFTWARE, GpuFrameArgs, GpuRasterParams, GpuView};
-use wgpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess, TextureFormat};
+use horizon_gpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess, TextureFormat};
 
 use crate::at_once::join;
 use crate::frame::{FrameContext, Occlusion};
@@ -97,7 +97,7 @@ const EPOCHS: [u32; 3] = [127, 127, 3];
 /// A [`GpuRasterParams`] for every epoch, pass and phase. They never change, so any number of views can be
 /// recorded before the queue sees the first.
 pub(super) struct Params {
-    pub buffer: wgpu::Buffer,
+    pub buffer: horizon_gpu::Buffer,
     stride: u32,
 }
 
@@ -119,18 +119,18 @@ impl Params {
         (epoch * 4 + pass as u32 * 2 + phase) * self.stride
     }
 
-    pub fn binding(&self) -> wgpu::BindingResource<'_> {
-        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+    pub fn binding(&self) -> horizon_gpu::BindingResource<'_> {
+        horizon_gpu::BindingResource::Buffer(horizon_gpu::BufferBinding {
             buffer: &self.buffer,
             offset: 0,
-            size: wgpu::BufferSize::new(size_of::<GpuRasterParams>() as u64),
+            size: horizon_gpu::BufferSize::new(size_of::<GpuRasterParams>() as u64),
         })
     }
 }
 
 enum Kept {
-    Buffer(wgpu::Buffer),
-    Texture(wgpu::TextureView),
+    Buffer(horizon_gpu::Buffer),
+    Texture(horizon_gpu::TextureView),
 }
 
 /// The pixels of one variant. The views share them, because each is merged before the next is drawn.
@@ -148,23 +148,23 @@ impl Pixels {
     fn new(gpu: &Gpu, variant: usize, size: [u32; 2], generation: u64) -> Self {
         // New memory from wgpu is zero, which is epoch 0.
         let kept = if variant == 1 {
-            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
                 label: Some("software pixels"),
-                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                size: horizon_gpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+                dimension: horizon_gpu::TextureDimension::D2,
                 format: TextureFormat::R64Uint,
-                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::STORAGE_ATOMIC,
+                usage: horizon_gpu::TextureUsages::STORAGE_BINDING | horizon_gpu::TextureUsages::STORAGE_ATOMIC,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
             Kept::Texture(texture.create_view(&Default::default()))
         } else {
-            Kept::Buffer(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            Kept::Buffer(gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("software pixels"),
                 size: u64::from(size[0]) * u64::from(size[1]) * PIXEL_BYTES,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                usage: horizon_gpu::BufferUsages::STORAGE | horizon_gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }))
         };
@@ -181,10 +181,10 @@ impl Pixels {
         }
     }
 
-    pub fn binding(&self) -> wgpu::BindingResource<'_> {
+    pub fn binding(&self) -> horizon_gpu::BindingResource<'_> {
         match &self.kept {
             Kept::Buffer(buffer) => buffer.as_entire_binding(),
-            Kept::Texture(view) => wgpu::BindingResource::TextureView(view),
+            Kept::Texture(view) => horizon_gpu::BindingResource::TextureView(view),
         }
     }
 }
@@ -193,7 +193,7 @@ impl Pixels {
 /// material needed for alpha testing, in slot order. cull.wgsl keeps instances
 /// beyond the table on hardware. Templates share their slots across cells.
 struct Cutouts {
-    buffer: wgpu::Buffer,
+    buffer: horizon_gpu::Buffer,
     slots: Vec<[u32; 8]>,
     versions: [u64; 2],
 }
@@ -232,17 +232,17 @@ impl Cutouts {
 }
 
 struct Variant {
-    layouts: Vec<wgpu::BindGroupLayout>,
-    pipeline: wgpu::ComputePipeline,
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
+    pipeline: horizon_gpu::ComputePipeline,
     /// cs_forget on S64T, cs_grove_difference on the diagnostic variant.
-    secondary: Option<wgpu::ComputePipeline>,
-    splats: Option<wgpu::ComputePipeline>,
+    secondary: Option<horizon_gpu::ComputePipeline>,
+    splats: Option<horizon_gpu::ComputePipeline>,
     mask: Option<mask::Mask>,
     /// Each with the generation it was made for.
-    geometry: Option<(u64, wgpu::BindGroup, Option<wgpu::BindGroup>)>,
-    maps: Option<(u64, wgpu::BindGroup)>,
-    views: Vec<Option<(u64, wgpu::BindGroup)>>,
-    pixels: Option<(Pixels, wgpu::BindGroup)>,
+    geometry: Option<(u64, horizon_gpu::BindGroup, Option<horizon_gpu::BindGroup>)>,
+    maps: Option<(u64, horizon_gpu::BindGroup)>,
+    views: Vec<Option<(u64, horizon_gpu::BindGroup)>>,
+    pixels: Option<(Pixels, horizon_gpu::BindGroup)>,
 }
 
 impl Variant {
@@ -254,23 +254,23 @@ impl Variant {
         let mut layouts = desc.bind_group_layouts(&gpu.device);
         // The legacy comparison compiles an atomic load, which requires a UAV.
         if source.contains("raster_list: array<atomic<u32>>") {
-            layouts[1] = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            layouts[1] = gpu.device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
                 label: Some("atomic raster list comparison"), entries: &MASK_GEOMETRY,
             });
         }
         let layout = desc.pipeline_layout(&gpu.device, &layouts);
-        let source = wgpu::ShaderSource::Wgsl(source.into());
-        let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(desc.entry), source });
-        let fused = u8::from(gpu.device.adapter_info().backend == wgpu::Backend::Dx12);
+        let source = horizon_gpu::ShaderSource::Wgsl(source.into());
+        let module = own_shader(&gpu.device, horizon_gpu::ShaderModuleDescriptor { label: Some(desc.entry), source });
+        let fused = u8::from(gpu.device.adapter_info().backend == horizon_gpu::Backend::Dx12);
         let constants = [("FUSED_WORLD", f64::from(fused))];
         let pipeline = |entry: &str| {
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&layout),
                 module: &module,
                 entry_point: Some(entry),
                 // Triangles only name corners of their own cluster, and all of those are written first.
-                compilation_options: wgpu::PipelineCompilationOptions {
+                compilation_options: horizon_gpu::PipelineCompilationOptions {
                     constants: &constants,
                     zero_initialize_workgroup_memory: false,
                 },
@@ -313,9 +313,9 @@ impl Variant {
             let mut binding = 0;
             let entries = buffers.map(|buffer| {
                 binding += 1;
-                wgpu::BindGroupEntry { binding: binding - 1, resource: buffer.as_entire_binding() }
+                horizon_gpu::BindGroupEntry { binding: binding - 1, resource: buffer.as_entire_binding() }
             });
-            let bind = |layout| device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let bind = |layout| device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("software raster geometry"), layout, entries: &entries,
             });
             let writable = self.mask.as_ref().map(|mask| bind(&mask.geometry));
@@ -328,15 +328,15 @@ impl Variant {
         self.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
         let view = &mut self.views[ctx.view_index];
         if view.as_ref().is_none_or(|(made_for, _)| *made_for != ctx.targets.generation()) {
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let group = device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("software raster view"),
                 layout: &self.layouts[0],
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: ctx.targets.uniform.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: params.binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: cutouts.buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&ctx.targets.hzb.view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&ctx.targets.depth.view) },
+                    horizon_gpu::BindGroupEntry { binding: 0, resource: ctx.targets.uniform.as_entire_binding() },
+                    horizon_gpu::BindGroupEntry { binding: 1, resource: params.binding() },
+                    horizon_gpu::BindGroupEntry { binding: 2, resource: cutouts.buffer.as_entire_binding() },
+                    horizon_gpu::BindGroupEntry { binding: 3, resource: horizon_gpu::BindingResource::TextureView(&ctx.targets.hzb.view) },
+                    horizon_gpu::BindGroupEntry { binding: 4, resource: horizon_gpu::BindingResource::TextureView(&ctx.targets.depth.view) },
                 ],
             });
             *view = Some((ctx.targets.generation(), group));
@@ -355,10 +355,10 @@ impl Variant {
         };
         *generations += 1;
         let pixels = Pixels::new(gpu, variant, size, *generations);
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("software pixels"),
             layout: &self.layouts[2],
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: pixels.binding() }],
+            entries: &[horizon_gpu::BindGroupEntry { binding: 0, resource: pixels.binding() }],
         });
         self.pixels = Some((pixels, group));
     }
@@ -527,15 +527,15 @@ const NVIDIA: u32 = 0x10de;
 ///
 /// A frame of large clusters pays about 0.3 ms, mostly for the merge, and the others win 0.25 to 2.3 ms. Below 20 px
 /// the split leaves much of the gain, and above 32 px large clusters begin to pay. S32 is never the fastest.
-const MEASURED: &[(u32, wgpu::Backend, Best)] = &[
+const MEASURED: &[(u32, horizon_gpu::Backend, Best)] = &[
     (
         NVIDIA,
-        wgpu::Backend::Vulkan,
+        horizon_gpu::Backend::Vulkan,
         Best { beside_software: HardwareRaster::MeshShaders, alone: HardwareRaster::VertexPulling, sw_max_px: 24.0 },
     ),
     (
         NVIDIA,
-        wgpu::Backend::Dx12,
+        horizon_gpu::Backend::Dx12,
         Best { beside_software: HardwareRaster::MeshShaders, alone: HardwareRaster::MeshShaders, sw_max_px: 24.0 },
     ),
 ];
@@ -553,7 +553,7 @@ struct Card {
     /// Atomics on textures are a feature of their own beside the 64 bits.
     texture_atomics: bool,
     vendor: u32,
-    backend: wgpu::Backend,
+    backend: horizon_gpu::Backend,
     /// How many pixels fit a buffer.
     most_pixels: u64,
     /// Longest side of a texture.
@@ -565,7 +565,7 @@ impl Card {
         let (info, limits) = (gpu.device.adapter_info(), gpu.device.limits());
         Self {
             caps: gpu.caps,
-            texture_atomics: gpu.device.features().contains(wgpu::Features::TEXTURE_ATOMIC),
+            texture_atomics: gpu.device.features().contains(horizon_gpu::Features::TEXTURE_ATOMIC),
             vendor: info.vendor,
             backend: info.backend,
             most_pixels: limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) / PIXEL_BYTES,

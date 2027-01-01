@@ -1,6 +1,6 @@
 use glam::Vec2;
 use horizon_core::{Color, Rect};
-use horizon_graphics::{GraphicsDevice, GraphicsError, RenderTarget, wgpu};
+use horizon_graphics::{GraphicsDevice, GraphicsError, RenderTarget};
 
 /// Sampling filter used when resolving an offscreen target onto the output view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -87,55 +87,55 @@ pub(crate) fn words_to_bytes<const N: usize>(words: [u32; N]) -> Vec<u8> {
 struct CachedBindGroup {
     target_id: u64,
     filter: ResolveFilter,
-    group: wgpu::BindGroup,
+    group: horizon_gpu::BindGroup,
 }
 
 /// Core WebGPU fullscreen/viewport resolve pass from an RGBA8 [`RenderTarget`] to an output view.
 pub(crate) struct CompositePass {
     pub(crate) linear_surface: bool,
-    output_format: wgpu::TextureFormat,
-    bind_group_layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-    uniform_buffer: wgpu::Buffer,
-    nearest: wgpu::Sampler,
-    linear: wgpu::Sampler,
+    output_format: horizon_gpu::TextureFormat,
+    bind_group_layout: horizon_gpu::BindGroupLayout,
+    pipeline: horizon_gpu::RenderPipeline,
+    uniform_buffer: horizon_gpu::Buffer,
+    nearest: horizon_gpu::Sampler,
+    linear: horizon_gpu::Sampler,
     cached_groups: Vec<CachedBindGroup>,
 }
 
 impl CompositePass {
     const MAX_CACHED_GROUPS: usize = 16;
 
-    pub(crate) fn new(gpu: &GraphicsDevice, output_format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(gpu: &GraphicsDevice, output_format: horizon_gpu::TextureFormat) -> Self {
         let device = &gpu.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("Horizon 2D resolve"),
-            source: wgpu::ShaderSource::Wgsl(RESOLVE_WGSL.into()),
+            source: horizon_gpu::ShaderSource::Wgsl(RESOLVE_WGSL.into()),
         });
 
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let bind_group_layout = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some("Horizon 2D resolve bgl"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: horizon_gpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -144,55 +144,55 @@ impl CompositePass {
             ],
         });
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
             label: Some("Horizon 2D resolve layout"),
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some("Horizon 2D resolve pipeline"),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(horizon_gpu::ColorTargetState {
                     format: output_format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
+                    blend: Some(horizon_gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: horizon_gpu::ColorWrites::ALL,
                 })],
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: horizon_gpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: horizon_gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: crate::graphics::pipeline_store::of(device).cache(),
         });
 
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform_buffer = device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("Horizon 2D resolve uniforms"),
             size: 48,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
-        let nearest = device.create_sampler(&wgpu::SamplerDescriptor {
+        let nearest = device.create_sampler(&horizon_gpu::SamplerDescriptor {
             label: Some("Horizon 2D resolve nearest"),
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
+            mag_filter: horizon_gpu::FilterMode::Nearest,
+            min_filter: horizon_gpu::FilterMode::Nearest,
             ..Default::default()
         });
-        let linear = device.create_sampler(&wgpu::SamplerDescriptor {
+        let linear = device.create_sampler(&horizon_gpu::SamplerDescriptor {
             label: Some("Horizon 2D resolve linear"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: horizon_gpu::FilterMode::Linear,
+            min_filter: horizon_gpu::FilterMode::Linear,
             ..Default::default()
         });
 
@@ -215,7 +215,7 @@ impl CompositePass {
         }
     }
 
-    pub(crate) fn output_format(&self) -> wgpu::TextureFormat {
+    pub(crate) fn output_format(&self) -> horizon_gpu::TextureFormat {
         self.output_format
     }
 
@@ -224,7 +224,7 @@ impl CompositePass {
         gpu: &GraphicsDevice,
         target_id: u64,
         source: &RenderTarget,
-        output_view: &wgpu::TextureView,
+        output_view: &horizon_gpu::TextureView,
         output_extent: [u32; 2],
         coverage: Rect,
         transform: ResolveTransform,
@@ -286,7 +286,7 @@ impl CompositePass {
 
         let group_idx = self.ensure_bind_group(gpu, target_id, source, filter);
         let load = match clear {
-            None => wgpu::LoadOp::Load,
+            None => horizon_gpu::LoadOp::Load,
             Some(c) => {
                 let c = if self.linear_surface || self.output_format.has_srgb_suffix() {
                     c.linear()
@@ -294,7 +294,7 @@ impl CompositePass {
                     c
                 }
                 .premultiplied();
-                wgpu::LoadOp::Clear(wgpu::Color {
+                horizon_gpu::LoadOp::Clear(horizon_gpu::Color {
                     r: f64::from(c.r),
                     g: f64::from(c.g),
                     b: f64::from(c.b),
@@ -305,15 +305,15 @@ impl CompositePass {
 
         let mut encoder = gpu.encoder("Horizon 2D resolve");
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("Horizon 2D resolve"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: output_view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
+                    ops: horizon_gpu::Operations {
                         load,
-                        store: wgpu::StoreOp::Store,
+                        store: horizon_gpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
@@ -347,19 +347,19 @@ impl CompositePass {
             ResolveFilter::Nearest => &self.nearest,
             ResolveFilter::Linear => &self.linear,
         };
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("Horizon 2D resolve bg"),
             layout: &self.bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source.view()),
+                    resource: horizon_gpu::BindingResource::TextureView(source.view()),
                 },
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
+                    resource: horizon_gpu::BindingResource::Sampler(sampler),
                 },
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 2,
                     resource: self.uniform_buffer.as_entire_binding(),
                 },

@@ -123,46 +123,46 @@ struct TintVignetteUniform {
 }
 
 struct TintVignetteGpu {
-    bind_group_layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-    sampler: wgpu::Sampler,
-    uniform: wgpu::Buffer,
+    bind_group_layout: horizon_gpu::BindGroupLayout,
+    pipeline: horizon_gpu::RenderPipeline,
+    sampler: horizon_gpu::Sampler,
+    uniform: horizon_gpu::Buffer,
 }
 
 impl TintVignetteGpu {
-    fn new(gpu: &GraphicsDevice, format: wgpu::TextureFormat) -> Self {
+    fn new(gpu: &GraphicsDevice, format: horizon_gpu::TextureFormat) -> Self {
         let shader = gpu
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(horizon_gpu::ShaderModuleDescriptor {
                 label: Some("Horizon tint vignette"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("tint_vignette.wgsl").into()),
+                source: horizon_gpu::ShaderSource::Wgsl(include_str!("tint_vignette.wgsl").into()),
             });
         let bind_group_layout =
             gpu.device
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                .create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
                     label: Some("Horizon tint vignette"),
                     entries: &[
-                        wgpu::BindGroupLayoutEntry {
+                        horizon_gpu::BindGroupLayoutEntry {
                             binding: 0,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                                view_dimension: wgpu::TextureViewDimension::D2,
+                            visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                            ty: horizon_gpu::BindingType::Texture {
+                                sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: horizon_gpu::TextureViewDimension::D2,
                                 multisampled: false,
                             },
                             count: None,
                         },
-                        wgpu::BindGroupLayoutEntry {
+                        horizon_gpu::BindGroupLayoutEntry {
                             binding: 1,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                            ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
                             count: None,
                         },
-                        wgpu::BindGroupLayoutEntry {
+                        horizon_gpu::BindGroupLayoutEntry {
                             binding: 2,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
+                            visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                            ty: horizon_gpu::BindingType::Buffer {
+                                ty: horizon_gpu::BufferBindingType::Uniform,
                                 has_dynamic_offset: false,
                                 min_binding_size: None,
                             },
@@ -172,50 +172,50 @@ impl TintVignetteGpu {
                 });
         let layout = gpu
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
                 label: Some("Horizon tint vignette"),
                 bind_group_layouts: &[Some(&bind_group_layout)],
                 immediate_size: 0,
             });
         let pipeline = gpu
             .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            .create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some("Horizon tint vignette"),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState {
+                vertex: horizon_gpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    compilation_options: horizon_gpu::PipelineCompilationOptions::default(),
                     buffers: &[],
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(horizon_gpu::FragmentState {
                     module: &shader,
                     entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
+                    compilation_options: horizon_gpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(horizon_gpu::ColorTargetState {
                         format: format,
                         blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: horizon_gpu::ColorWrites::ALL,
                     })],
                 }),
-                primitive: wgpu::PrimitiveState::default(),
+                primitive: horizon_gpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
+                multisample: horizon_gpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: crate::pipeline_store::of(&gpu.device).cache(),
             });
-        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = gpu.device.create_sampler(&horizon_gpu::SamplerDescriptor {
             label: Some("Horizon tint vignette sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: horizon_gpu::AddressMode::ClampToEdge,
+            address_mode_v: horizon_gpu::AddressMode::ClampToEdge,
+            mag_filter: horizon_gpu::FilterMode::Linear,
+            min_filter: horizon_gpu::FilterMode::Linear,
             ..Default::default()
         });
-        let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("Horizon tint vignette params"),
             size: size_of::<TintVignetteUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
@@ -253,7 +253,7 @@ impl TintVignetteEffect {
     pub fn prepare(&mut self, gpu: &GraphicsDevice) {
         self.prepare_for(gpu, RenderTarget::FORMAT);
     }
-    fn prepare_for(&mut self, gpu: &GraphicsDevice, format: wgpu::TextureFormat) {
+    fn prepare_for(&mut self, gpu: &GraphicsDevice, format: horizon_gpu::TextureFormat) {
         if self.attachment.changed(gpu, format) {
             self.gpu = None;
         }
@@ -323,19 +323,19 @@ impl PostEffect for TintVignetteEffect {
         let bind_group = ctx
             .gpu
             .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
+            .create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("Horizon tint vignette"),
                 layout: &gpu_res.bind_group_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(ctx.source.view()),
+                        resource: horizon_gpu::BindingResource::TextureView(ctx.source.view()),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&gpu_res.sampler),
+                        resource: horizon_gpu::BindingResource::Sampler(&gpu_res.sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 2,
                         resource: gpu_res.uniform.as_entire_binding(),
                     },
@@ -344,15 +344,15 @@ impl PostEffect for TintVignetteEffect {
 
         let mut encoder = ctx.gpu.encoder("Horizon tint vignette");
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("Horizon tint vignette"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: ctx.output.view(),
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: horizon_gpu::Operations {
+                        load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT),
+                        store: horizon_gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,

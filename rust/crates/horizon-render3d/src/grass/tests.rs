@@ -648,7 +648,7 @@ fn grass_in_the_wind_knows_where_it_came_from() {
             stage.world.wind = Wind { direction: Vec2::new(1.0, 0.3), strength: 1.0, time, ..Wind::default() };
             let shot = stage.shoot(&rig);
             let encoder = rig.device.encoder("read back");
-            let motion = rig.read(encoder, &[(&stage.targets.motion.texture, wgpu::TextureAspect::All, 1)]).remove(0);
+            let motion = rig.read(encoder, &[(&stage.targets.motion.texture, horizon_gpu::TextureAspect::All, 1)]).remove(0);
             (shot, motion)
         };
         let _ = shoot(2.0);
@@ -986,7 +986,7 @@ fn blades_that_are_kept_look_the_same() {
                 stage.world.wind = Wind { direction: Vec2::new(1.0, 0.3), strength: 0.7, time, ..Wind::default() };
                 stage.shoot(&rig)
             });
-            let motion = rig.read(rig.device.encoder("read back"), &[(&stage.targets.motion.texture, wgpu::TextureAspect::All, 1)]).remove(0);
+            let motion = rig.read(rig.device.encoder("read back"), &[(&stage.targets.motion.texture, horizon_gpu::TextureAspect::All, 1)]).remove(0);
             let left: u32 = stage.passes.grass.views[0]
                 .iter()
                 .flatten()

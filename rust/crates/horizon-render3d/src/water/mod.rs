@@ -22,7 +22,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec2, Vec3, Vec4};
 use horizon_nanite::gpu::*;
 use horizon_nature::{POINTS, Stretch, WaveTable};
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureUsages, TextureViewDimension};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureUsages, TextureViewDimension};
 
 pub use self::rings::Patch;
 use self::rings::{CELLS, Rings};
@@ -201,8 +201,8 @@ const SHORE: &str = include_str!("shore.wgsl");
 const TABLE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 const fn written(binding: u32, format: TextureFormat, dimension: TextureViewDimension) -> BindGroupLayoutEntry {
-    let BindGroupLayoutEntry { visibility, count, .. } = storage_texture(binding, C, wgpu::StorageTextureAccess::WriteOnly, format);
-    let ty = wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: dimension };
+    let BindGroupLayoutEntry { visibility, count, .. } = storage_texture(binding, C, horizon_gpu::StorageTextureAccess::WriteOnly, format);
+    let ty = horizon_gpu::BindingType::StorageTexture { access: horizon_gpu::StorageTextureAccess::WriteOnly, format, view_dimension: dimension };
     BindGroupLayoutEntry { binding, visibility, ty, count }
 }
 
@@ -241,7 +241,7 @@ const LIGHT_PASS: PassDesc = PassDesc {
             texture_depth(16, C),
             texture_smooth(19, C, FLAT),
             filtering(20, C),
-            texture(21, C, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
+            texture(21, C, horizon_gpu::TextureSampleType::Float { filterable: false }, ARRAY),
             written(23, HDR_FORMAT, FLAT),
             texture_smooth(24, C, TextureViewDimension::D3),
             written(26, MOTION_FORMAT, FLAT),
@@ -544,32 +544,32 @@ fn gpu_water(water: &Water, eye: Vec3, table: u32) -> GpuWater {
 
 /// Made with the first water.
 struct Kit {
-    layouts: Vec<Vec<wgpu::BindGroupLayout>>,
-    draw: wgpu::RenderPipeline,
-    river: wgpu::RenderPipeline,
-    shore: wgpu::RenderPipeline,
+    layouts: Vec<Vec<horizon_gpu::BindGroupLayout>>,
+    draw: horizon_gpu::RenderPipeline,
+    river: horizon_gpu::RenderPipeline,
+    shore: horizon_gpu::RenderPipeline,
     rivers: Rivers,
     /// How high the ripples of rivers are, and how steep.
     ripples: [f32; 2],
     /// By stage. The draws have none, and neither has the light, see [`Lights`].
-    compute: [Option<wgpu::ComputePipeline>; PASSES.len()],
-    sampler: wgpu::Sampler,
-    repeating: wgpu::Sampler,
-    brdf: wgpu::TextureView,
-    tiles_head: wgpu::Buffer,
-    tables: wgpu::Texture,
+    compute: [Option<horizon_gpu::ComputePipeline>; PASSES.len()],
+    sampler: horizon_gpu::Sampler,
+    repeating: horizon_gpu::Sampler,
+    brdf: horizon_gpu::TextureView,
+    tiles_head: horizon_gpu::Buffer,
+    tables: horizon_gpu::Texture,
     /// How high the waves are that something has made, around the first view.
-    rings: wgpu::Texture,
+    rings: horizon_gpu::Texture,
 }
 
-fn compute_pipeline(gpu: &Gpu, stage: usize, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
+fn compute_pipeline(gpu: &Gpu, stage: usize, layouts: &[horizon_gpu::BindGroupLayout], constants: &[(&str, f64)]) -> horizon_gpu::ComputePipeline {
     let pass = &PASSES[stage];
-    gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
         label: Some(pass.entry),
         layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
         module: &our_module(&gpu.device, pass.module()),
         entry_point: Some(pass.entry),
-        compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+        compilation_options: horizon_gpu::PipelineCompilationOptions { constants, ..Default::default() },
         cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     })
 }
@@ -579,10 +579,10 @@ impl Kit {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
         let draw = || {
             let pass = &PASSES[DRAW_STAGE];
-            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[DRAW_STAGE])),
-                vertex: wgpu::VertexState {
+                vertex: horizon_gpu::VertexState {
                     module: &our_module(&gpu.device, pass.module()),
                     entry_point: Some(pass.entry),
                     compilation_options: Default::default(),
@@ -592,7 +592,7 @@ impl Kit {
                 primitive: Default::default(),
                 depth_stencil: Some(crate::raster::hardware::depth_state()),
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(horizon_gpu::FragmentState {
                     module: &our_module(&gpu.device, pass.module()),
                     entry_point: Some(pass.also[0]),
                     compilation_options: Default::default(),
@@ -605,10 +605,10 @@ impl Kit {
         let river = || {
             let pass = &PASSES[RIVER_STAGE];
             let module = our_module(&gpu.device, pass.module());
-            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[RIVER_STAGE])),
-                vertex: wgpu::VertexState {
+                vertex: horizon_gpu::VertexState {
                     module: &module,
                     entry_point: Some(pass.entry),
                     compilation_options: Default::default(),
@@ -617,7 +617,7 @@ impl Kit {
                 primitive: Default::default(),
                 depth_stencil: Some(crate::raster::hardware::depth_state()),
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(horizon_gpu::FragmentState {
                     module: &module,
                     entry_point: Some(pass.also[0]),
                     compilation_options: Default::default(),
@@ -631,31 +631,31 @@ impl Kit {
             let pass = &PASSES[SHORE_STAGE];
             let module = our_module(&gpu.device, pass.module());
             // What it writes is how much of the light there is left.
-            let less = wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::Src,
-                operation: wgpu::BlendOperation::Add,
+            let less = horizon_gpu::BlendComponent {
+                src_factor: horizon_gpu::BlendFactor::Zero,
+                dst_factor: horizon_gpu::BlendFactor::Src,
+                operation: horizon_gpu::BlendOperation::Add,
             };
-            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[SHORE_STAGE])),
-                vertex: wgpu::VertexState {
+                vertex: horizon_gpu::VertexState {
                     module: &module,
                     entry_point: Some(pass.entry),
                     compilation_options: Default::default(),
                     buffers: &[],
                 },
-                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Front), ..Default::default() },
+                primitive: horizon_gpu::PrimitiveState { cull_mode: Some(horizon_gpu::Face::Front), ..Default::default() },
                 depth_stencil: None,
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(horizon_gpu::FragmentState {
                     module: &module,
                     entry_point: Some(pass.also[0]),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
+                    targets: &[Some(horizon_gpu::ColorTargetState {
                         format: HDR_FORMAT,
-                        blend: Some(wgpu::BlendState { color: less, alpha: less }),
-                        write_mask: wgpu::ColorWrites::COLOR,
+                        blend: Some(horizon_gpu::BlendState { color: less, alpha: less }),
+                        write_mask: horizon_gpu::ColorWrites::COLOR,
                     })],
                 }),
                 multiview_mask: None,
@@ -670,13 +670,13 @@ impl Kit {
         let (compute, ((draw, (river, shore)), brdf)) = join(|| array_at_once(compute), || join(draws, || brdf_table(gpu)));
         let tiles_head = storage_buffer(gpu, "head of the tiles with water", size_of_val(&TILES_HEAD) as u64);
         gpu.queue.write_buffer(&tiles_head, 0, bytemuck::bytes_of(&TILES_HEAD));
-        let repeating = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+        let repeating = gpu.device.create_sampler(&horizon_gpu::SamplerDescriptor {
             label: Some("waves"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            address_mode_u: horizon_gpu::AddressMode::Repeat,
+            address_mode_v: horizon_gpu::AddressMode::Repeat,
+            mag_filter: horizon_gpu::FilterMode::Linear,
+            min_filter: horizon_gpu::FilterMode::Linear,
+            mipmap_filter: horizon_gpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let layers = RIPPLES + 2;
@@ -717,10 +717,10 @@ impl Kit {
         let depth = depth.create_view(&Default::default());
         let most = size.map(|v| u64::from(v.div_ceil(TILE))).iter().product::<u64>();
         let tiles = {
-            use wgpu::BufferUsages as U;
+            use horizon_gpu::BufferUsages as U;
             let (label, usage) = (Some("tiles with water"), U::STORAGE | U::INDIRECT | U::COPY_DST);
             let size = (TILES_HEAD.len() as u64 + most) * 4;
-            gpu.device.create_buffer(&wgpu::BufferDescriptor { label, size, usage, mapped_at_creation: false })
+            gpu.device.create_buffer(&horizon_gpu::BufferDescriptor { label, size, usage, mapped_at_creation: false })
         };
         // What surfaces mirror is in the picture by now, so its texture is free. Without reflections it is a single texel.
         let mirrored = targets.reflections.texture();
@@ -844,7 +844,7 @@ impl Kit {
                 2,
                 &[(0, scene.sky.light.as_entire_binding()), (1, TextureView(&scene.sky.sky_map)), (2, TextureView(&scene.sky.air))],
             ),
-            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("shadows on water"),
                 layout: &self.layouts[LIGHT_STAGE][3],
                 entries: &sample_entries(scene),
@@ -941,9 +941,9 @@ impl Kit {
 }
 
 struct Around {
-    group: wgpu::BindGroup,
+    group: horizon_gpu::BindGroup,
     /// Its second layer, which says where there is water.
-    known: wgpu::TextureView,
+    known: horizon_gpu::TextureView,
 }
 
 struct ViewState {
@@ -954,27 +954,27 @@ struct ViewState {
     /// Whether any was in view, so that the depth is that of this frame.
     is_drawn: bool,
     rings_now: u32,
-    depth: wgpu::TextureView,
-    marks: wgpu::TextureView,
-    tiles: wgpu::Buffer,
-    waters: wgpu::Buffer,
-    shores: wgpu::Buffer,
+    depth: horizon_gpu::TextureView,
+    marks: horizon_gpu::TextureView,
+    tiles: horizon_gpu::Buffer,
+    waters: horizon_gpu::Buffer,
+    shores: horizon_gpu::Buffer,
     shore_sources: Vec<Option<std::sync::Arc<[u32]>>>,
     head: Input,
     capacity: usize,
     rings: Input,
     inputs: Input,
-    draw: wgpu::BindGroup,
-    river: wgpu::BindGroup,
-    shore: wgpu::BindGroup,
-    find: wgpu::BindGroup,
+    draw: horizon_gpu::BindGroup,
+    river: horizon_gpu::BindGroup,
+    shore: horizon_gpu::BindGroup,
+    find: horizon_gpu::BindGroup,
     around: Option<Around>,
-    surface: wgpu::BindGroup,
-    rays: wgpu::BindGroup,
+    surface: horizon_gpu::BindGroup,
+    rays: horizon_gpu::BindGroup,
     /// By `frame & 1`, as the fog is in another volume each frame.
-    light: [wgpu::BindGroup; 2],
-    light_rest: [wgpu::BindGroup; 3],
-    back: wgpu::BindGroup,
+    light: [horizon_gpu::BindGroup; 2],
+    light_rest: [horizon_gpu::BindGroup; 3],
+    back: horizon_gpu::BindGroup,
 }
 
 /// Which table lies in a pair of layers: where it is in memory, its version, and between which ticks.
@@ -1017,7 +1017,7 @@ impl Tables {
 }
 
 /// The pipelines of [`LIT_BY`].
-type Trio = [wgpu::ComputePipeline; LIT_BY.len()];
+type Trio = [horizon_gpu::ComputePipeline; LIT_BY.len()];
 
 /// The passes with the light in the ways that a scene may need them. A scene mostly has one of them all the time, so only that is made.
 #[derive(Default)]
@@ -1052,7 +1052,7 @@ impl Needs {
         Some(Self::of(world, world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0)))
     }
 
-    fn pipelines(self, gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>]) -> Trio {
+    fn pipelines(self, gpu: &Gpu, layouts: &[Vec<horizon_gpu::BindGroupLayout>]) -> Trio {
         let mut constants = vec![("RIVERS", f64::from(u8::from(self.rivers)))];
         constants.extend(WITH_PLANTS.iter().filter(|_| self.plants));
         array_at_once(|number| compute_pipeline(gpu, LIT_BY[number], &layouts[LIT_BY[number]], &constants))
@@ -1070,7 +1070,7 @@ impl Lights {
 
     /// The one for these needs, or until it is there one that can do without the shadows of plants. A river never comes with one that
     /// doesn't know any, as it would lie there like a lake.
-    fn ready(&mut self, gpu: &Gpu, needs: Needs, layouts: &[Vec<wgpu::BindGroupLayout>]) -> Option<&Trio> {
+    fn ready(&mut self, gpu: &Gpu, needs: Needs, layouts: &[Vec<horizon_gpu::BindGroupLayout>]) -> Option<&Trio> {
         let layouts = layouts.to_vec();
         self.of(needs).get(gpu, move |gpu: &Gpu| needs.pipelines(gpu, &layouts));
         let with_rivers = [Needs { rivers: true, ..needs }, Needs { rivers: true, plants: false }];
@@ -1204,7 +1204,7 @@ impl Lakes {
     }
 
     /// The depth of the surface of a view after [`Self::surface`], and a number that is another one when the texture is.
-    pub fn nearest(&self, view_index: usize) -> Option<(u64, &wgpu::TextureView)> {
+    pub fn nearest(&self, view_index: usize) -> Option<(u64, &horizon_gpu::TextureView)> {
         let state = self.views.get(view_index)?.as_ref().filter(|state| state.is_drawn)?;
         Some((state.number, &state.depth))
     }
@@ -1390,17 +1390,17 @@ impl Lakes {
 
         let encoder = &mut ctx.encoder;
         encoder.copy_buffer_to_buffer(&kit.tiles_head, 0, &state.tiles, 0, kit.tiles_head.size());
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("depth of the water"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: &state.marks,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT), store: horizon_gpu::StoreOp::Store },
             })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
                 view: &state.depth,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                depth_ops: Some(horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(0.0), store: horizon_gpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
             ..Default::default()
@@ -1410,17 +1410,17 @@ impl Lakes {
         pass.draw(0..(SQUARES * SQUARES) as u32 * 6, 0..state.rings_now);
         drop(pass);
         if kit.rivers.version > 0 {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("depth of rivers"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: &state.marks,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
                     view: &state.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
                 ..Default::default()
@@ -1432,13 +1432,13 @@ impl Lakes {
             }
         }
         if !streams.is_empty() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("wet ground at rivers"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: &ctx.targets.hdr.view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store },
                 })],
                 ..Default::default()
             });
@@ -1449,13 +1449,13 @@ impl Lakes {
             }
         }
         if let Some(around) = &state.around {
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("around the water"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: &around.known,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store },
                 })],
                 ..Default::default()
             });

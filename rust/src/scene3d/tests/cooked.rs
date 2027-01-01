@@ -916,25 +916,25 @@ fn a_tree_moves_in_the_wind_of_its_scene() {
             let mut encoder = device.encoder("wind");
             renderer.draw(&mut encoder, &frame);
             device.submit(encoder);
-            device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
             let busy = stage.extractor.is_loading() || renderer.render().stats().pages_missing > 0;
             calm = if busy { 0 } else { calm + 1 };
             calm > 8
         });
         let layer = renderer.layers().get(GpuLayer::default()).unwrap().texture().clone();
-        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(640 * 4), rows_per_image: None };
-        let staging = device.device.create_buffer(&wgpu::BufferDescriptor {
+        let layout = horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(640 * 4), rows_per_image: None };
+        let staging = device.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: None,
             size: 640 * 480 * 4,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: horizon_gpu::BufferUsages::COPY_DST | horizon_gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut encoder = device.encoder("read back");
-        let to = wgpu::TexelCopyBufferInfo { buffer: &staging, layout };
+        let to = horizon_gpu::TexelCopyBufferInfo { buffer: &staging, layout };
         encoder.copy_texture_to_buffer(layer.as_image_copy(), to, layer.size());
         device.submit(encoder);
-        staging.slice(..).map_async(wgpu::MapMode::Read, |mapped| mapped.unwrap());
-        device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        staging.slice(..).map_async(horizon_gpu::MapMode::Read, |mapped| mapped.unwrap());
+        device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
         staging.slice(..).get_mapped_range().unwrap().to_vec()
     };
     let mut moved = |stage: &mut Stage, wind: WindKind3D, strength: f32| {

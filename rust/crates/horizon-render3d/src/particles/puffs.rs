@@ -103,26 +103,26 @@ fn noise(seed: u32, at: Vec2) -> f32 {
     row(0) + (row(1) - row(0)) * t.y
 }
 
-pub fn texture(gpu: &Gpu) -> wgpu::TextureView {
-    let size = wgpu::Extent3d { width: SIDE as u32, height: SIDE as u32, depth_or_array_layers: 1 };
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+pub fn texture(gpu: &Gpu) -> horizon_gpu::TextureView {
+    let size = horizon_gpu::Extent3d { width: SIDE as u32, height: SIDE as u32, depth_or_array_layers: 1 };
+    let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
         label: Some("puffs of smoke"),
         size,
         mip_level_count: LEVELS,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        dimension: horizon_gpu::TextureDimension::D2,
+        format: horizon_gpu::TextureFormat::Rgba8Unorm,
+        usage: horizon_gpu::TextureUsages::TEXTURE_BINDING | horizon_gpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
     for (level, bytes) in levels().iter().enumerate() {
         let side = (SIDE >> level) as u32;
         gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { mip_level: level as u32, ..texture.as_image_copy() },
+            horizon_gpu::TexelCopyTextureInfo { mip_level: level as u32, ..texture.as_image_copy() },
             bytes,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: None },
-            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: None },
+            horizon_gpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
         );
     }
     texture.create_view(&Default::default())

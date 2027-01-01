@@ -190,21 +190,21 @@ pub struct Growths {
     table: Vec<[u32; 4]>,
     /// Another number whenever a view is another one, for those who have bound it.
     pub generation: u64,
-    pub cells_view: wgpu::TextureView,
-    pub table_view: wgpu::TextureView,
-    cells: wgpu::Texture,
-    lines: wgpu::Texture,
+    pub cells_view: horizon_gpu::TextureView,
+    pub table_view: horizon_gpu::TextureView,
+    cells: horizon_gpu::Texture,
+    lines: horizon_gpu::Texture,
 }
 
-fn texture(gpu: &Gpu, label: &str, [width, height, depth]: [usize; 3], format: wgpu::TextureFormat) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+fn texture(gpu: &Gpu, label: &str, [width, height, depth]: [usize; 3], format: horizon_gpu::TextureFormat) -> (horizon_gpu::Texture, horizon_gpu::TextureView) {
+    let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: depth.max(1) as u32 },
+        size: horizon_gpu::Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: depth.max(1) as u32 },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: if depth > 0 { wgpu::TextureDimension::D3 } else { wgpu::TextureDimension::D2 },
+        dimension: if depth > 0 { horizon_gpu::TextureDimension::D3 } else { horizon_gpu::TextureDimension::D2 },
         format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: horizon_gpu::TextureUsages::TEXTURE_BINDING | horizon_gpu::TextureUsages::COPY_DST,
         texture_binding_view_dimension: None,
         view_formats: &[],
     });
@@ -212,12 +212,12 @@ fn texture(gpu: &Gpu, label: &str, [width, height, depth]: [usize; 3], format: w
     (texture, view)
 }
 
-fn cells_texture(gpu: &Gpu, size: [usize; 3]) -> (wgpu::Texture, wgpu::TextureView) {
-    texture(gpu, "growth cells", size, wgpu::TextureFormat::R8Unorm)
+fn cells_texture(gpu: &Gpu, size: [usize; 3]) -> (horizon_gpu::Texture, horizon_gpu::TextureView) {
+    texture(gpu, "growth cells", size, horizon_gpu::TextureFormat::R8Unorm)
 }
 
-fn table_texture(gpu: &Gpu, rows: usize) -> (wgpu::Texture, wgpu::TextureView) {
-    texture(gpu, "growth table", [if rows > 1 { TABLE_ROW } else { 1 }, rows, 0], wgpu::TextureFormat::Rgba32Uint)
+fn table_texture(gpu: &Gpu, rows: usize) -> (horizon_gpu::Texture, horizon_gpu::TextureView) {
+    texture(gpu, "growth table", [if rows > 1 { TABLE_ROW } else { 1 }, rows, 0], horizon_gpu::TextureFormat::Rgba32Uint)
 }
 
 impl Growths {
@@ -269,15 +269,15 @@ impl Growths {
     fn write(&self, gpu: &Gpu, [x, y, z]: [usize; 3], [wide, high, deep]: [usize; 3]) {
         let row = ROW * WIDE;
         gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
+            horizon_gpu::TexelCopyTextureInfo {
                 texture: &self.cells,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x: x as u32, y: y as u32, z: z as u32 },
-                aspect: wgpu::TextureAspect::All,
+                origin: horizon_gpu::Origin3d { x: x as u32, y: y as u32, z: z as u32 },
+                aspect: horizon_gpu::TextureAspect::All,
             },
             &self.atlas.texels[x + row * (y + row * z)..],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: Some(row as u32) },
-            wgpu::Extent3d { width: wide as u32, height: high as u32, depth_or_array_layers: deep as u32 },
+            horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: Some(row as u32) },
+            horizon_gpu::Extent3d { width: wide as u32, height: high as u32, depth_or_array_layers: deep as u32 },
         );
     }
 
@@ -288,7 +288,7 @@ impl Growths {
             return;
         }
         if self.lines.size().width as usize != TABLE_ROW || (self.lines.size().height as usize) < rows {
-            (self.lines, self.table_view) = texture(gpu, "growth table", [TABLE_ROW, rows, 0], wgpu::TextureFormat::Rgba32Uint);
+            (self.lines, self.table_view) = texture(gpu, "growth table", [TABLE_ROW, rows, 0], horizon_gpu::TextureFormat::Rgba32Uint);
             self.generation += 1;
         }
         let mut texels = table.clone();
@@ -297,8 +297,8 @@ impl Growths {
             gpu.queue.write_texture(
                 self.lines.as_image_copy(),
                 bytemuck::cast_slice(&texels),
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((TABLE_ROW * 16) as u32), rows_per_image: None },
-                wgpu::Extent3d { width: TABLE_ROW as u32, height: (texels.len() / TABLE_ROW) as u32, depth_or_array_layers: 1 },
+                horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((TABLE_ROW * 16) as u32), rows_per_image: None },
+                horizon_gpu::Extent3d { width: TABLE_ROW as u32, height: (texels.len() / TABLE_ROW) as u32, depth_or_array_layers: 1 },
             );
         }
         self.table = table;

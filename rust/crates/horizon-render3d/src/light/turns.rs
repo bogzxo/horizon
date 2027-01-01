@@ -3,7 +3,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use horizon_nanite::gpu::{GpuEnvironment, GpuLight};
-use wgpu::{BindingResource, TextureFormat, TextureUsages, TextureView};
+use horizon_gpu::{BindingResource, TextureFormat, TextureUsages, TextureView};
 
 use super::{BITS_FORMAT, CHANGED, compute};
 use crate::capture::view_slots;
@@ -46,8 +46,8 @@ struct Kept {
     surfaces: [Target; 2],
     now: usize,
     inputs: Input,
-    changed: wgpu::Buffer,
-    groups: [wgpu::BindGroup; 2],
+    changed: horizon_gpu::Buffer,
+    groups: [horizon_gpu::BindGroup; 2],
     last: Option<Last>,
     lamps: Vec<GpuLight>,
     /// The light of the frame before, with [`LIGHT_TURNS`](crate::trial::LIGHT_TURNS), and what it was of.
@@ -85,12 +85,12 @@ impl Last {
 struct Nothing {
     surface: Target,
     inputs: Input,
-    changed: wgpu::Buffer,
+    changed: horizon_gpu::Buffer,
 }
 
 pub(super) struct Turns {
     /// Made with the first view that takes turns.
-    changer: Option<wgpu::ComputePipeline>,
+    changer: Option<horizon_gpu::ComputePipeline>,
     nothing: Nothing,
     views: Vec<Option<Kept>>,
 }
@@ -138,7 +138,7 @@ impl Turns {
     }
 
     /// Makes what the view needs, or drops it. True if it takes turns.
-    pub fn refresh(&mut self, ctx: &mut FrameContext<'_>, layouts: &[Vec<wgpu::BindGroupLayout>]) -> bool {
+    pub fn refresh(&mut self, ctx: &mut FrameContext<'_>, layouts: &[Vec<horizon_gpu::BindGroupLayout>]) -> bool {
         self.views.resize_with(view_slots(ctx), || None);
         let slot = &mut self.views[ctx.view_index];
         let size = ctx.targets.size;
@@ -163,7 +163,7 @@ impl Turns {
         let (inputs, changed) = (Input::of::<GpuTurns>(gpu), storage_buffer(gpu, "changed lamps", WORDS as u64 * 4));
         let views = storage_buffer(gpu, "views of lamps before", u64::from(MAX_LIGHTS + 2 * FOR_ALL) * 4);
         let own = [(0, inputs.binding()), (1, drawn.as_entire_binding()), (2, views.as_entire_binding()), (3, changed.as_entire_binding())];
-        let shadows = wgpu::BindGroupDescriptor { label: Some("shadows of changed lamps"), layout: &layouts[CHANGED][3], entries: &sample_entries(ctx.scene) };
+        let shadows = horizon_gpu::BindGroupDescriptor { label: Some("shadows of changed lamps"), layout: &layouts[CHANGED][3], entries: &sample_entries(ctx.scene) };
         let groups = [bind(gpu, "changed lamps", &layouts[CHANGED][0], &own), gpu.device.create_bind_group(&shadows)];
         self.changer.get_or_insert_with(|| compute(gpu, CHANGED, &layouts[CHANGED], &[]));
         *slot = Some(Kept { made_for, bits, surfaces, now: 0, inputs, changed, groups, last: None, lamps: vec![], lit, lit_by: None, shares: LightShares::ALL });

@@ -7,7 +7,7 @@
 //!
 //! - **Zero `unsafe` FFI**: Root workspace forbids `unsafe_code`. Backdrop negotiation uses
 //!   `winit`'s safe `WindowExtWindows::set_system_backdrop` / `set_transparent` / `set_blur` and
-//!   `wgpu::SurfaceCapabilities::alpha_modes` rather than private Win32 `SetWindowCompositionAttribute`.
+//!   `horizon_gpu::SurfaceCapabilities::alpha_modes` rather than private Win32 `SetWindowCompositionAttribute`.
 //! - **Image clipboard**: native pictures go through `arboard`'s image API ([`NativeImageClipboard`],
 //!   installed by [`DesktopClipboard::new`] when the system clipboard opens), the browser through
 //!   `ClipboardItem` `image/png`. Pure-Rust PNG/DIBV5 codecs back both.
@@ -545,7 +545,7 @@ impl DesktopServices {
     pub fn on_window_created(
         &mut self,
         window: &Window,
-        surface_caps: Option<&wgpu::SurfaceCapabilities>,
+        surface_caps: Option<&horizon_gpu::SurfaceCapabilities>,
     ) -> DesktopSnapshot {
         let restored = match (self.config.initial_bounds, &self.bounds_store) {
             (Some(bounds), _) => Some(bounds),
@@ -585,7 +585,7 @@ impl DesktopServices {
     /// Negotiates `wgpu` surface alpha mode and SDR/HDR format for the active backdrop policy.
     pub fn on_surface_capabilities(
         &mut self,
-        capabilities: &wgpu::SurfaceCapabilities,
+        capabilities: &horizon_gpu::SurfaceCapabilities,
         window: &Window,
     ) -> BackdropSurfacePlan {
         let before = self.backdrop.status();

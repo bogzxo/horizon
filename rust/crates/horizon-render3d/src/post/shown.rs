@@ -2,7 +2,7 @@
 //! exposure, they don't count for it. A world without any has no pass and no pipeline for them.
 
 use horizon_nanite::gpu::{CLASS_UNLIT, CLASSES, GpuMaterial, MATERIAL_SHOWN};
-use wgpu::{BindGroup, BindingResource};
+use horizon_gpu::{BindGroup, BindingResource};
 
 use super::passes::*;
 use super::{Post, Stage, draw_stage, stride};
@@ -19,17 +19,17 @@ pub(super) fn is_wanted(world: &RenderWorld3D) -> bool {
 pub(super) struct Shown {
     /// Counts how bright everything else is.
     count: Stage,
-    layout: wgpu::BindGroupLayout,
-    draw: wgpu::RenderPipeline,
+    layout: horizon_gpu::BindGroupLayout,
+    draw: horizon_gpu::RenderPipeline,
 }
 
 impl Shown {
     pub fn new(gpu: &Gpu) -> Self {
-        let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
-        let target = wgpu::ColorTargetState {
+        let add = horizon_gpu::BlendComponent { src_factor: horizon_gpu::BlendFactor::One, dst_factor: horizon_gpu::BlendFactor::One, operation: horizon_gpu::BlendOperation::Add };
+        let target = horizon_gpu::ColorTargetState {
             format: HDR_FORMAT,
-            blend: Some(wgpu::BlendState { color: add, alpha: add }),
-            write_mask: wgpu::ColorWrites::COLOR,
+            blend: Some(horizon_gpu::BlendState { color: add, alpha: add }),
+            write_mask: horizon_gpu::ColorWrites::COLOR,
         };
         let (layout, draw) = draw_stage(gpu, &PASSES[SHOWN], target);
         Self { count: Stage::new(gpu, &PASSES[COUNT_LIT], true), layout, draw }
@@ -58,13 +58,13 @@ impl Post {
             self.measure_lit(ctx);
         }
         let (Some(shown), Some(groups)) = (self.shown.made(), &self.views[ctx.view_index].shown) else { return };
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("unlit colours"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: &ctx.targets.hdr.view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store },
             })],
             ..Default::default()
         });

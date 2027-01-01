@@ -241,7 +241,7 @@ impl FrameContext<'_> {
 
     /// Fills the beginning of a buffer that is another one in each view. The faces of a cube share a submission, and all that
     /// `Queue::write_buffer` writes is there before the first of them. So they get it from a belt, in the order of the commands.
-    pub fn write(&mut self, buffer: &wgpu::Buffer, bytes: &[u8]) {
+    pub fn write(&mut self, buffer: &horizon_gpu::Buffer, bytes: &[u8]) {
         match &mut self.targets.belt {
             Some(belt) => crate::inputs::put(belt, &mut self.encoder, buffer, 0, bytes),
             None => self.gpu.queue.write_buffer(buffer, 0, bytes),
@@ -386,7 +386,7 @@ impl Passes {
     }
 
     /// Has the pipelines made that the scene doesn't need but a later one may, beside the window and one pass after the other.
-    pub fn ahead(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler) {
+    pub fn ahead(&mut self, gpu: &Gpu, sampler: &horizon_gpu::Sampler) {
         self.light.ahead(gpu);
         self.glass.ahead(gpu);
         self.probe.ahead(gpu);

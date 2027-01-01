@@ -65,7 +65,7 @@ pub enum SecondaryError {
     #[error(transparent)]
     Graphics(#[from] GraphicsError),
     #[error(transparent)]
-    Surface(#[from] wgpu::CreateSurfaceError),
+    Surface(#[from] horizon_gpu::CreateSurfaceError),
     #[error(transparent)]
     Window(#[from] winit::error::OsError),
     #[error("the display doesn't support presentation with this GPU")]
@@ -1106,7 +1106,7 @@ impl SecondaryWindow {
 pub struct SecondaryWindowRegistry {
     next_id: u64,
     max_windows: usize,
-    instance: Option<wgpu::Instance>,
+    instance: Option<horizon_gpu::Instance>,
     gpu: Option<GraphicsDevice>,
     pub(crate) host_loss: Option<Arc<Mutex<Option<String>>>>,
     /// That of the program's own window.
@@ -1300,7 +1300,7 @@ impl SecondaryWindowRegistry {
         true
     }
 
-    pub fn set_graphics(&mut self, instance: wgpu::Instance, gpu: GraphicsDevice) {
+    pub fn set_graphics(&mut self, instance: horizon_gpu::Instance, gpu: GraphicsDevice) {
         self.host_loss = None;
         self.instance = Some(instance);
         self.gpu = Some(gpu);
@@ -1441,7 +1441,7 @@ impl SecondaryWindowRegistry {
     pub fn open_with_device<S: Scene>(
         &mut self,
         events: &WindowLoop<'_>,
-        instance: &wgpu::Instance,
+        instance: &horizon_gpu::Instance,
         gpu: &GraphicsDevice,
         request: SecondaryWindowRequest,
         scene: S,
@@ -1452,7 +1452,7 @@ impl SecondaryWindowRegistry {
     fn open_factory<S: Scene>(
         &mut self,
         events: &WindowLoop<'_>,
-        instance: &wgpu::Instance,
+        instance: &horizon_gpu::Instance,
         gpu: &GraphicsDevice,
         request: SecondaryWindowRequest,
         make: impl FnOnce() -> S,
@@ -2174,7 +2174,7 @@ impl SecondaryWindowRegistry {
         false
     }
 
-    pub fn set_graphics(&mut self, _instance: wgpu::Instance, _gpu: GraphicsDevice) {}
+    pub fn set_graphics(&mut self, _instance: horizon_gpu::Instance, _gpu: GraphicsDevice) {}
 
     pub fn suspend_wakes(&mut self) {}
 

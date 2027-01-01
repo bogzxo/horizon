@@ -14,7 +14,7 @@ use glam::{Quat, Vec3};
 use horizon_nanite::fixtures::three_levels;
 use horizon_nanite::gpu::*;
 use horizon_nanite::page::root_pages;
-use wgpu::ShaderStages;
+use horizon_gpu::ShaderStages;
 
 use self::rig::{Device, Rig, devices, local_point};
 use self::shapes::*;
@@ -26,7 +26,7 @@ use crate::{Camera, MeshHandle, Projection3D, RenderWorld3D, Settings3D, Softwar
 const EVERYTHING: &dyn Fn(u32) -> bool = &|_| true;
 
 fn no_features() -> Vec<Device> {
-    devices(wgpu::Features::empty())
+    devices(horizon_gpu::Features::empty())
 }
 
 fn camera(position: Vec3, yaw: f32, pitch: f32) -> Camera {
@@ -84,7 +84,7 @@ fn the_structs_of_the_shaders_have_the_sizes_of_rust() {
         (INSTANCES, "CullParams", size_of::<GpuCullParams>()),
         (MAKE_ARGS, "FrameArgs", size_of::<GpuFrameArgs>()),
     ] {
-        let module = wgpu::naga::front::wgsl::parse_str(&PASSES[pass].source()).unwrap();
+        let module = horizon_gpu::naga::front::wgsl::parse_str(&PASSES[pass].source()).unwrap();
         let (_, ty) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).unwrap();
         assert_eq!(ty.inner.size(module.to_ctx()) as usize, size, "{name}");
     }
@@ -993,14 +993,14 @@ fn arguments_stay_inside_the_lists() {
 
 /// Fills a depth texture with values from the CPU.
 struct DepthWriter {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: horizon_gpu::RenderPipeline,
 }
 
 impl DepthWriter {
     fn new(gpu: &Gpu) -> Self {
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("depth writer"),
-            source: wgpu::ShaderSource::Wgsl(
+            source: horizon_gpu::ShaderSource::Wgsl(
                 "@group(0) @binding(0) var<storage, read> values: array<f32>;
                  @group(0) @binding(1) var<uniform> width: vec4<u32>;
                  @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -1012,25 +1012,25 @@ impl DepthWriter {
                 .into(),
             ),
         });
-        let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some("depth writer"),
             layout: None,
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &module,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
             primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: Some(horizon_gpu::DepthStencilState {
                 format: crate::resources::DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Always),
+                depth_compare: Some(horizon_gpu::CompareFunction::Always),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &module,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
@@ -1042,24 +1042,24 @@ impl DepthWriter {
         Self { pipeline }
     }
 
-    fn write(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, targets: &ViewResources, values: &[f32]) {
+    fn write(&self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder, targets: &ViewResources, values: &[f32]) {
         let buffer = storage_buffer(gpu, "depths", size_of_val(values) as u64);
         gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(values));
         let width = uniform_buffer(gpu, "width", 16);
         gpu.queue.write_buffer(&width, 0, bytemuck::cast_slice(&[targets.size[0], 0, 0, 0]));
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: None,
             layout: &self.pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: width.as_entire_binding() },
+                horizon_gpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                horizon_gpu::BindGroupEntry { binding: 1, resource: width.as_entire_binding() },
             ],
         });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("depth writer"),
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
                 view: &targets.depth.view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                depth_ops: Some(horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(0.0), store: horizon_gpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
             ..Default::default()
@@ -1174,9 +1174,9 @@ fn a_rectangle_is_occluded_only_if_every_pixel_is_nearer() {
     const BOXES: usize = 40_000;
     for Device { gpu, name } in no_features() {
         let writer = DepthWriter::new(&gpu);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("ask"),
-            source: wgpu::ShaderSource::Wgsl(ASK.source().into()),
+            source: horizon_gpu::ShaderSource::Wgsl(ASK.source().into()),
         });
         let stage = Stage::new(&gpu, &ASK, &module);
         let mut random = Random(5);
@@ -1267,7 +1267,7 @@ fn overflow_is_reported_and_bounded() {
         const MANY: u32 = CLUSTER_CAP / 248 + 500;
         // Buffers with room behind their end, and rubbish in everything a frame doesn't clear itself.
         let queue = rig.gpu.queue.clone();
-        let rubbish = |buffer: &wgpu::Buffer| queue.write_buffer(buffer, 0, &CANARY.to_le_bytes().repeat(buffer.size() as usize / 4));
+        let rubbish = |buffer: &horizon_gpu::Buffer| queue.write_buffer(buffer, 0, &CANARY.to_le_bytes().repeat(buffer.size() as usize / 4));
         let longer = |words: u32, label| storage_buffer(&rig.gpu, label, u64::from(words) * 4 + SPARE * 4);
         rig.scene.work_queue = longer(QUEUE_CAP * 8, "work queue");
         rig.scene.cluster_queue = longer(CLUSTER_CAP * 4, "cluster queue");
@@ -1312,7 +1312,7 @@ fn overflow_is_reported_and_bounded() {
             assert!(list.iter().copied().eq(0..listed), "{name}: every entry is in the list once");
 
             // Nothing was written past an end, neither of a buffer nor of a region that stayed empty.
-            let untouched = |buffer: &wgpu::Buffer, from: u64, words: u64| {
+            let untouched = |buffer: &horizon_gpu::Buffer, from: u64, words: u64| {
                 rig.gpu.read::<u32>(buffer, from, words).iter().all(|w| *w == CANARY)
             };
             assert!(untouched(&rig.scene.work_queue, u64::from(QUEUE_CAP) * 8, SPARE));
@@ -1440,7 +1440,7 @@ fn time_of_the_forecast_for_300000_instances() {
 #[test]
 #[ignore = "needs a GPU, and measures"]
 fn culling_time_of_524288_clusters() {
-    let features = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+    let features = horizon_gpu::Features::TIMESTAMP_QUERY | horizon_gpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
     const FRAMES: usize = 60;
     let steps: Vec<_> = crate::frame::FRAME[1..].iter().take_while(|s| **s != crate::frame::Step::ShadowPages).collect();
     let marks = steps.len() as u32 + 1;
@@ -1452,9 +1452,9 @@ fn culling_time_of_524288_clusters() {
         }
         let mut rig = Rig::new(device, vec![(panel(), EVERYTHING), (cube(), EVERYTHING)], vec![]);
         rig.reserve(65_536 + 8);
-        rig.times = Some(rig.gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+        rig.times = Some(rig.gpu.device.create_query_set(&horizon_gpu::QuerySetDescriptor {
             label: None,
-            ty: wgpu::QueryType::Timestamp,
+            ty: horizon_gpu::QueryType::Timestamp,
             count: marks,
         }));
         for walls in [false, true] {
@@ -1477,10 +1477,10 @@ fn culling_time_of_524288_clusters() {
             let camera = camera(Vec3::ZERO, 0.0, 0.0);
             let shot = View3D { extent: [2560, 1440], ..view(camera) };
             let mut spent = vec![vec![]; steps.len()];
-            let output = rig.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            let output = rig.gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: None,
                 size: u64::from(marks) * 8,
-                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                usage: horizon_gpu::BufferUsages::QUERY_RESOLVE | horizon_gpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             for frame in 0..FRAMES + 8 {

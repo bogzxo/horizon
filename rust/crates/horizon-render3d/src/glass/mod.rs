@@ -14,7 +14,7 @@ pub mod seen;
 mod tests;
 
 use horizon_nanite::gpu::*;
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
 
 use crate::api::RenderWorld3D;
 use crate::at_once::{array_at_once, join};
@@ -62,7 +62,7 @@ const fn geometry(stages: ShaderStages) -> [BindGroupLayoutEntry; 5] {
     [storage(0, stages), storage(1, stages), storage(2, stages), storage(3, stages), storage(4, stages)]
 }
 const fn written(binding: u32, format: TextureFormat) -> BindGroupLayoutEntry {
-    storage_texture(binding, C, wgpu::StorageTextureAccess::WriteOnly, format)
+    storage_texture(binding, C, horizon_gpu::StorageTextureAccess::WriteOnly, format)
 }
 
 const ARGS_STAGE: usize = 0;
@@ -167,12 +167,12 @@ pub const PASSES: &[PassDesc] = &[
                 uniform::<GpuFroxelView>(2, C),
                 uniform::<LightingInputs>(3, C),
                 texture_depth(4, C),
-                texture(16, C, wgpu::TextureSampleType::Depth, ARRAY),
-                texture(17, C, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
-                texture(18, C, wgpu::TextureSampleType::Uint, ARRAY),
+                texture(16, C, horizon_gpu::TextureSampleType::Depth, ARRAY),
+                texture(17, C, horizon_gpu::TextureSampleType::Float { filterable: false }, ARRAY),
+                texture(18, C, horizon_gpu::TextureSampleType::Uint, ARRAY),
                 texture_smooth(19, C, FLAT),
                 filtering(20, C),
-                texture(21, C, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
+                texture(21, C, horizon_gpu::TextureSampleType::Float { filterable: false }, ARRAY),
                 texture_load(22, C),
                 written(23, HDR_FORMAT),
                 texture_smooth(24, C, TextureViewDimension::D3),
@@ -240,12 +240,12 @@ pub fn levels_behind(ctx: &FrameContext<'_>) -> u32 {
 
 /// The large textures of a view. While a scene loads its buffers grow again and again, and these stay then.
 struct Images {
-    depth: wgpu::Texture,
-    color: wgpu::Texture,
-    data: wgpu::Texture,
+    depth: horizon_gpu::Texture,
+    color: horizon_gpu::Texture,
+    data: horizon_gpu::Texture,
     /// In its first level come the pixels with glass, and in the others is what is behind them, smaller and smaller.
-    behind: wgpu::Texture,
-    around: wgpu::Texture,
+    behind: horizon_gpu::Texture,
+    around: horizon_gpu::Texture,
 }
 
 /// What has to be made again when a buffer or texture behind it was replaced.
@@ -262,57 +262,57 @@ struct ViewState {
     /// Whether any of it needs the smaller levels of what is behind it.
     blurs_it: bool,
     inputs: Input,
-    visibility: wgpu::TextureView,
+    visibility: horizon_gpu::TextureView,
     images: Images,
     /// By layer: the depth to draw into, the inputs of the draw, and those of the surface.
-    depths: Vec<wgpu::TextureView>,
-    draws: Vec<wgpu::BindGroup>,
+    depths: Vec<horizon_gpu::TextureView>,
+    draws: Vec<horizon_gpu::BindGroup>,
     /// The tiles where it shows, and what finds them.
-    tiles: Vec<wgpu::Buffer>,
-    finds: Vec<wgpu::BindGroup>,
-    surfaces: Vec<wgpu::BindGroup>,
+    tiles: Vec<horizon_gpu::Buffer>,
+    finds: Vec<horizon_gpu::BindGroup>,
+    surfaces: Vec<horizon_gpu::BindGroup>,
     /// By layer, with light probes.
-    around: Vec<wgpu::BindGroup>,
+    around: Vec<horizon_gpu::BindGroup>,
     /// By level of `behind`, from 1 on, with its size in workgroups.
-    blurs: Vec<(wgpu::BindGroup, [u32; 2])>,
+    blurs: Vec<(horizon_gpu::BindGroup, [u32; 2])>,
     /// By `frame & 1`, as the fog is in another volume each frame.
-    over: [wgpu::BindGroup; 2],
-    over_rest: [wgpu::BindGroup; 3],
-    back: wgpu::BindGroup,
-    args: wgpu::BindGroup,
-    list: wgpu::BindGroup,
-    draw_geometry: wgpu::BindGroup,
-    draw_materials: wgpu::BindGroup,
-    surface_geometry: wgpu::BindGroup,
-    surface_materials: wgpu::BindGroup,
-    maps: wgpu::BindGroup,
+    over: [horizon_gpu::BindGroup; 2],
+    over_rest: [horizon_gpu::BindGroup; 3],
+    back: horizon_gpu::BindGroup,
+    args: horizon_gpu::BindGroup,
+    list: horizon_gpu::BindGroup,
+    draw_geometry: horizon_gpu::BindGroup,
+    draw_materials: horizon_gpu::BindGroup,
+    surface_geometry: horizon_gpu::BindGroup,
+    surface_materials: horizon_gpu::BindGroup,
+    maps: horizon_gpu::BindGroup,
 }
 
 /// Made with the first glass, so a world without any pays nothing.
 struct Kit {
-    layouts: Vec<Vec<wgpu::BindGroupLayout>>,
+    layouts: Vec<Vec<horizon_gpu::BindGroupLayout>>,
     /// By stage. The draw has none.
-    compute: [Option<wgpu::ComputePipeline>; PASSES.len()],
-    draw: wgpu::RenderPipeline,
-    sampler: wgpu::Sampler,
+    compute: [Option<horizon_gpu::ComputePipeline>; PASSES.len()],
+    draw: horizon_gpu::RenderPipeline,
+    sampler: horizon_gpu::Sampler,
     /// The same as lighting has, see brdf_table.wgsl.
-    table: wgpu::TextureView,
+    table: horizon_gpu::TextureView,
     /// Stands for the layer before the first one.
-    no_layer: wgpu::TextureView,
+    no_layer: horizon_gpu::TextureView,
     /// Stands for the smaller levels of the picture when all glass is smooth.
-    no_smaller: wgpu::TextureView,
-    list: wgpu::Buffer,
-    list_args: wgpu::Buffer,
-    draw_args: wgpu::Buffer,
+    no_smaller: horizon_gpu::TextureView,
+    list: horizon_gpu::Buffer,
+    list_args: horizon_gpu::Buffer,
+    draw_args: horizon_gpu::Buffer,
     /// [`TILES_HEAD`], copied before every list of tiles.
-    tiles_head: wgpu::Buffer,
+    tiles_head: horizon_gpu::Buffer,
 }
 
 #[derive(Default)]
 pub struct Glass {
     kit: Late<Kit>,
     /// The last stage with the shadows of plants that sway.
-    swaying: Late<wgpu::ComputePipeline>,
+    swaying: Late<horizon_gpu::ComputePipeline>,
     views: Vec<Option<ViewState>>,
     /// How often a view got new textures.
     made: u64,
@@ -324,23 +324,23 @@ pub(crate) fn make_texture(
     [width, height]: [u32; 2],
     [layers, levels]: [u32; 2],
     format: TextureFormat,
-    usage: wgpu::TextureUsages,
-) -> wgpu::Texture {
-    gpu.device.create_texture(&wgpu::TextureDescriptor {
+    usage: horizon_gpu::TextureUsages,
+) -> horizon_gpu::Texture {
+    gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
+        size: horizon_gpu::Extent3d { width, height, depth_or_array_layers: layers },
         mip_level_count: levels,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: horizon_gpu::TextureDimension::D2,
         format,
-        usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: usage | horizon_gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
         texture_binding_view_dimension: None,
     })
 }
 /// One layer and one level.
-pub(crate) fn part(texture: &wgpu::Texture, layer: u32, level: u32) -> wgpu::TextureView {
-    texture.create_view(&wgpu::TextureViewDescriptor {
+pub(crate) fn part(texture: &horizon_gpu::Texture, layer: u32, level: u32) -> horizon_gpu::TextureView {
+    texture.create_view(&horizon_gpu::TextureViewDescriptor {
         dimension: Some(FLAT),
         base_array_layer: layer,
         array_layer_count: Some(1),
@@ -349,22 +349,22 @@ pub(crate) fn part(texture: &wgpu::Texture, layer: u32, level: u32) -> wgpu::Tex
         ..Default::default()
     })
 }
-pub(crate) fn whole(texture: &wgpu::Texture) -> wgpu::TextureView {
-    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(ARRAY), ..Default::default() })
+pub(crate) fn whole(texture: &horizon_gpu::Texture) -> horizon_gpu::TextureView {
+    texture.create_view(&horizon_gpu::TextureViewDescriptor { dimension: Some(ARRAY), ..Default::default() })
 }
 
 /// Fills a table of its own with the pass of the lighting, as the lighting keeps its table to itself.
-pub(crate) fn brdf_table(gpu: &Gpu) -> wgpu::TextureView {
+pub(crate) fn brdf_table(gpu: &Gpu) -> horizon_gpu::TextureView {
     let pass = crate::light::PASSES.iter().find(|pass| pass.entry == "cs_brdf_table").expect("lighting makes its table");
-    let table = make_texture(gpu, "BRDF table of the glass", [32; 2], [1; 2], TABLE_FORMAT, wgpu::TextureUsages::STORAGE_BINDING);
+    let table = make_texture(gpu, "BRDF table of the glass", [32; 2], [1; 2], TABLE_FORMAT, horizon_gpu::TextureUsages::STORAGE_BINDING);
     let table = table.create_view(&Default::default());
     let layouts = pass.bind_group_layouts(&gpu.device);
     let group = bind(gpu, pass.entry, &layouts[0], &[(0, BindingResource::TextureView(&table))]);
-    let source = wgpu::ShaderSource::Wgsl(pass.source().into());
-    let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let source = horizon_gpu::ShaderSource::Wgsl(pass.source().into());
+    let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
         label: Some(pass.entry),
         layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
-        module: &gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source }),
+        module: &gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor { label: Some(pass.entry), source }),
         entry_point: Some(pass.entry),
         compilation_options: Default::default(),
         cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
@@ -379,19 +379,19 @@ pub(crate) fn brdf_table(gpu: &Gpu) -> wgpu::TextureView {
     table
 }
 
-fn compute(encoder: &mut Commands<'_>, record: &dyn Fn(&mut wgpu::ComputePass<'_>)) {
+fn compute(encoder: &mut Commands<'_>, record: &dyn Fn(&mut horizon_gpu::ComputePass<'_>)) {
     record(encoder.compute("glass"));
 }
 
 /// Puts the glass over the picture, with its light.
-fn over(gpu: &Gpu, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
+fn over(gpu: &Gpu, layouts: &[horizon_gpu::BindGroupLayout], constants: &[(&str, f64)]) -> horizon_gpu::ComputePipeline {
     let pass = &PASSES[OVER_STAGE];
-    gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
         label: Some(pass.entry),
         layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
         module: &our_module(&gpu.device, pass.module()),
         entry_point: Some(pass.entry),
-        compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+        compilation_options: horizon_gpu::PipelineCompilationOptions { constants, ..Default::default() },
         cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     })
 }
@@ -400,8 +400,8 @@ impl Kit {
     fn new(gpu: &Gpu) -> Self {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
         let module = |pass: &PassDesc| {
-            let source = wgpu::ShaderSource::Wgsl(pass.source().into());
-            our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source })
+            let source = horizon_gpu::ShaderSource::Wgsl(pass.source().into());
+            our_module(&gpu.device, horizon_gpu::ShaderModuleDescriptor { label: Some(pass.entry), source })
         };
         let compute = |stage: usize| {
             let pass = &PASSES[stage];
@@ -409,7 +409,7 @@ impl Kit {
                 return Some(over(gpu, &layouts[stage], &[]));
             }
             (stage != DRAW_STAGE).then(|| {
-                gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                     label: Some(pass.entry),
                     layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[stage])),
                     module: &module(pass),
@@ -420,19 +420,19 @@ impl Kit {
             })
         };
         let pass = &PASSES[DRAW_STAGE];
-        let both_sides = wgpu::PrimitiveState::default();
+        let both_sides = horizon_gpu::PrimitiveState::default();
         let layout = pass.pipeline_layout(&gpu.device, &layouts[DRAW_STAGE]);
         let draw = || crate::raster::vertex::pipeline(gpu, pass, &layout, &module(pass), both_sides);
         let (compute, (draw, table)) = join(|| array_at_once(compute), || join(draw, || brdf_table(gpu)));
         let args = |label| {
-            use wgpu::BufferUsages as U;
+            use horizon_gpu::BufferUsages as U;
             let usage = U::STORAGE | U::INDIRECT;
-            gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false })
+            gpu.device.create_buffer(&horizon_gpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false })
         };
         let tiles_head = storage_buffer(gpu, "head of the tiles with glass", size_of_val(&TILES_HEAD) as u64);
         gpu.queue.write_buffer(&tiles_head, 0, bytemuck::bytes_of(&TILES_HEAD));
-        let no_layer = make_texture(gpu, "no glass", [1; 2], [1; 2], DEPTH_FORMAT, wgpu::TextureUsages::empty());
-        let no_smaller = make_texture(gpu, "no rough glass", [1; 2], [1; 2], HDR_FORMAT, wgpu::TextureUsages::empty());
+        let no_layer = make_texture(gpu, "no glass", [1; 2], [1; 2], DEPTH_FORMAT, horizon_gpu::TextureUsages::empty());
+        let no_smaller = make_texture(gpu, "no rough glass", [1; 2], [1; 2], HDR_FORMAT, horizon_gpu::TextureUsages::empty());
         Self {
             compute,
             draw,
@@ -449,7 +449,7 @@ impl Kit {
     }
 
     fn images(&self, ctx: &FrameContext<'_>, layers: u32, levels: u32) -> Images {
-        use wgpu::TextureUsages as U;
+        use horizon_gpu::TextureUsages as U;
         let (gpu, targets) = (ctx.gpu, &*ctx.targets);
         let size = targets.size;
         // Everything opaque is lit, so what it is made of and what it mirrors isn't needed any more.
@@ -478,12 +478,12 @@ impl Kit {
 
     fn view_state(&self, ctx: &FrameContext<'_>, made_for: [u64; 4], layers: u32, levels: u32, images: Images) -> ViewState {
         use BindingResource::{Sampler, TextureView};
-        use wgpu::TextureUsages as U;
+        use horizon_gpu::TextureUsages as U;
         let (gpu, scene, targets) = (ctx.gpu, &*ctx.scene, &*ctx.targets);
         let group = |stage: usize, number: usize, entries: &[(u32, BindingResource<'_>)]| {
             bind(gpu, PASSES[stage].entry, &self.layouts[stage][number], entries)
         };
-        let buffers = |stage: usize, number: usize, list: &[&wgpu::Buffer]| {
+        let buffers = |stage: usize, number: usize, list: &[&horizon_gpu::Buffer]| {
             let entries: Vec<_> = (0..).zip(list).map(|(at, b)| (at, b.as_entire_binding())).collect();
             group(stage, number, &entries)
         };
@@ -502,10 +502,10 @@ impl Kit {
         let most = size.map(|v| u64::from(v.div_ceil(TILE))).iter().product::<u64>();
         let tiles: Vec<_> = (0..layers)
             .map(|_| {
-                use wgpu::BufferUsages as U;
+                use horizon_gpu::BufferUsages as U;
                 let (label, usage) = (Some("tiles with glass"), U::STORAGE | U::INDIRECT | U::COPY_DST);
                 let size = (TILES_HEAD.len() as u64 + most) * 4;
-                gpu.device.create_buffer(&wgpu::BufferDescriptor { label, size, usage, mapped_at_creation: false })
+                gpu.device.create_buffer(&horizon_gpu::BufferDescriptor { label, size, usage, mapped_at_creation: false })
             })
             .collect();
         let finds = (0..layers as usize).map(|layer| {
@@ -558,7 +558,7 @@ impl Kit {
         let all_around = whole(around_image);
         let behind_smaller = match levels {
             0 | 1 => self.no_smaller.clone(),
-            _ => behind.create_view(&wgpu::TextureViewDescriptor { base_mip_level: 1, mip_level_count: Some(levels - 1), ..Default::default() }),
+            _ => behind.create_view(&horizon_gpu::TextureViewDescriptor { base_mip_level: 1, mip_level_count: Some(levels - 1), ..Default::default() }),
         };
         let with_glass = part(behind, 0, 0);
         let [boxes, box_images] = crate::probe::entries(&targets.boxes);
@@ -607,7 +607,7 @@ impl Kit {
                 ],
             ),
             group(OVER_STAGE, 2, &[(0, scene.sky.light.as_entire_binding()), (1, TextureView(&scene.sky.sky_map))]),
-            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("shadows on glass"),
                 layout: &self.layouts[OVER_STAGE][3],
                 entries: &sample_entries(scene),
@@ -695,7 +695,7 @@ impl Glass {
     }
 
     /// The depth of the nearest layer of a view after [`Self::layers`], and a number that is another one when the texture is.
-    pub fn nearest(&self, view_index: usize) -> Option<(u64, &wgpu::TextureView)> {
+    pub fn nearest(&self, view_index: usize) -> Option<(u64, &horizon_gpu::TextureView)> {
         let state = self.views.get(view_index)?.as_ref().filter(|state| state.is_drawn)?;
         Some((state.number, &state.depths[0]))
     }
@@ -740,7 +740,7 @@ impl Glass {
 
         let [columns, rows] = ctx.targets.size.map(|v| v.div_ceil(TILE));
         let encoder = &mut ctx.encoder;
-        let pipeline = |pass: &mut wgpu::ComputePass<'_>, stage: usize| {
+        let pipeline = |pass: &mut horizon_gpu::ComputePass<'_>, stage: usize| {
             if let Some(pipeline) = &kit.compute[stage] {
                 pass.set_pipeline(pipeline);
             }
@@ -756,17 +756,17 @@ impl Glass {
             pass.dispatch_workgroups_indirect(&kit.list_args, 0);
         });
         for layer in 0..layers as usize {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("glass layer"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: &state.visibility,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT), store: horizon_gpu::StoreOp::Store },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
                     view: &state.depths[layer],
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(0.0), store: horizon_gpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
                 ..Default::default()

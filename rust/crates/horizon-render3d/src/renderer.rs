@@ -26,7 +26,7 @@ use horizon_core::diagnostics::SlowRender;
 use horizon_core::log_warning;
 use horizon_graphics::GraphicsDevice;
 use horizon_nanite::gpu::*;
-use wgpu::ShaderStages;
+use horizon_gpu::ShaderStages;
 
 use crate::budget::Budget;
 use crate::closing::Closing;
@@ -98,7 +98,7 @@ pub struct HeldStill {
 }
 
 /// Called before each step of a view.
-pub type BeforeStep = Box<dyn FnMut(Step, &mut wgpu::CommandEncoder, &SceneResources) + Send>;
+pub type BeforeStep = Box<dyn FnMut(Step, &mut horizon_gpu::CommandEncoder, &SceneResources) + Send>;
 
 pub struct Render3D {
     gpu: Gpu,
@@ -470,7 +470,7 @@ impl Render3D {
 
     /// Records every view of `world` and puts its image into `layers`. With `close_apart` in [`trial`](crate::trial) it also submits
     /// that, together with what was in the encoder before, and leaves the encoder empty.
-    pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, world: &RenderWorld3D, layers: &mut GpuLayers) {
+    pub fn encode(&mut self, encoder: &mut horizon_gpu::CommandEncoder, world: &RenderWorld3D, layers: &mut GpuLayers) {
         let Some((scene, passes)) = &mut self.scene else { return };
         passes.raster.software.finish_check(&self.gpu);
         self.frame = self.frame.wrapping_add(1).max(1);
@@ -763,7 +763,7 @@ impl Render3D {
     /// several views, as they share the list of what is visible.
     pub fn touch_up(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut horizon_gpu::CommandEncoder,
         world: &RenderWorld3D,
         layers: &mut GpuLayers,
     ) -> bool {
@@ -820,7 +820,7 @@ impl Render3D {
             passes.stream = crate::stream::Stream::new(&self.gpu);
             // A mesh without a record draws nothing, and a page that isn't in the table isn't read. What reports
             // of older frames say about pages goes with the old stream.
-            let write = |buffer: &wgpu::Buffer, bytes: &[u8]| self.gpu.queue.write_buffer(buffer, 0, bytes);
+            let write = |buffer: &horizon_gpu::Buffer, bytes: &[u8]| self.gpu.queue.write_buffer(buffer, 0, bytes);
             write(&scene.meshes, bytemuck::cast_slice(&vec![GpuMesh::zeroed(); scene.capacity.meshes as usize]));
             let mut table = vec![NONE; scene.capacity.virtual_pages as usize];
             table.resize(table.len() * 2, 0);
@@ -843,14 +843,14 @@ impl Render3D {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn drawn_clusters(&self) -> Vec<[u32; 2]> {
         let scene = &self.scene.as_ref().expect("a frame was drawn").0;
-        let read = |buffer: &wgpu::Buffer| -> Vec<u32> {
+        let read = |buffer: &horizon_gpu::Buffer| -> Vec<u32> {
             let copy = Late::new(&self.gpu, "read back for a test", buffer.size());
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(buffer, 0, &copy.buffer, 0, buffer.size());
             self.gpu.queue.submit([encoder.finish()]);
             copy.state.store(Late::RECORDED, Ordering::Release);
             copy.map();
-            self.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            self.gpu.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
             copy.take(bytemuck::pod_collect_to_vec).unwrap().unwrap()
         };
         let count = read(&scene.counters)[C_VISIBLE as usize] as usize;
@@ -885,7 +885,7 @@ impl Render3D {
     }
 
     /// What was drawn of each field of grass in a view of the last frame, see [`Grass::draws`](crate::grass::Grass::draws).
-    pub fn grass_draws(&self, view: usize) -> impl Iterator<Item = &wgpu::Buffer> {
+    pub fn grass_draws(&self, view: usize) -> impl Iterator<Item = &horizon_gpu::Buffer> {
         self.scene.iter().flat_map(move |(_, passes)| passes.grass.draws(view))
     }
 
@@ -915,7 +915,7 @@ impl Render3D {
     /// The answer to a pick. Once it is not `Pending` the ticket is used up.
     pub fn picked(&mut self, ticket: PickTicket) -> PickAnswer {
         // Lets the callback run even when no more frames are drawn.
-        let _ = horizon_graphics::poll(&self.gpu.device, wgpu::PollType::Poll);
+        let _ = horizon_graphics::poll(&self.gpu.device, horizon_gpu::PollType::Poll);
         self.picks.answer(ticket)
     }
 }
@@ -1190,7 +1190,7 @@ struct Uploads {
     kernels: u32,
     /// The lights of every view, relative to its camera, in turn.
     light_scratch: Vec<GpuLight>,
-    light_buffer: Option<wgpu::Buffer>,
+    light_buffer: Option<horizon_gpu::Buffer>,
     lights: usize,
     told: bool,
     told_lights: bool,
@@ -1298,7 +1298,7 @@ impl Uploads {
         }
     }
 
-    fn lights_of(&self, encoder: &mut wgpu::CommandEncoder, scene: &SceneResources, view: usize) {
+    fn lights_of(&self, encoder: &mut horizon_gpu::CommandEncoder, scene: &SceneResources, view: usize) {
         if let (Some(buffer), true) = (&self.light_buffer, self.lights > 0) {
             let bytes = (self.lights * size_of::<GpuLight>()) as u64;
             encoder.copy_buffer_to_buffer(buffer, view as u64 * bytes, &scene.lights, 0, bytes);
@@ -1341,7 +1341,7 @@ impl<T> Default for Mirror<T> {
 
 impl<T: Pod> Mirror<T> {
     /// Returns whether the buffer is another one now. A list of the same `version` as the last is the same, unless that is 0.
-    fn upload(&mut self, gpu: &Gpu, label: &str, buffer: &mut wgpu::Buffer, capacity: &mut u32, items: &[T], version: u64) -> bool {
+    fn upload(&mut self, gpu: &Gpu, label: &str, buffer: &mut horizon_gpu::Buffer, capacity: &mut u32, items: &[T], version: u64) -> bool {
         let known = version != 0 && version == self.version && crate::trial::KNOWN_LISTS.on();
         self.version = version;
         if known {
@@ -1411,7 +1411,7 @@ fn put(found: &mut Vec<std::ops::Range<usize>>, range: std::ops::Range<usize>) {
 
 /// A buffer the GPU fills and the CPU reads when it is ready.
 pub(crate) struct Late {
-    pub(crate) buffer: wgpu::Buffer,
+    pub(crate) buffer: horizon_gpu::Buffer,
     pub(crate) state: Arc<AtomicU8>,
 }
 
@@ -1423,8 +1423,8 @@ impl Late {
     const FAILED: u8 = 4;
 
     pub(crate) fn new(gpu: &Gpu, label: &str, size: u64) -> Self {
-        let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
-        let desc = wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false };
+        let usage = horizon_gpu::BufferUsages::MAP_READ | horizon_gpu::BufferUsages::COPY_DST;
+        let desc = horizon_gpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false };
         Self { buffer: gpu.device.create_buffer(&desc), state: Arc::new(AtomicU8::new(Self::FREE)) }
     }
 
@@ -1438,7 +1438,7 @@ impl Late {
         if self.state() == Self::RECORDED {
             self.state.store(Self::MAPPING, Ordering::Release);
             let state = self.state.clone();
-            self.buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            self.buffer.map_async(horizon_gpu::MapMode::Read, .., move |result| {
                 state.store(if result.is_ok() { Self::READY } else { Self::FAILED }, Ordering::Release);
             });
         }
@@ -1464,7 +1464,7 @@ impl Late {
 /// works on every device that has timestamps at all.
 #[derive(Default)]
 struct Timing {
-    queries: Option<(wgpu::QuerySet, wgpu::Buffer)>,
+    queries: Option<(horizon_gpu::QuerySet, horizon_gpu::Buffer)>,
     copies: Vec<Times>,
     recording: Option<usize>,
     views: usize,
@@ -1485,20 +1485,20 @@ impl Timing {
     const PARTS: usize = 16;
     const MARKS: usize = Self::STEPS + Self::PARTS;
     /// Of each view in the buffer.
-    const BYTES_A_VIEW: u64 = ((Self::MARKS * 8) as u64).next_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT);
+    const BYTES_A_VIEW: u64 = ((Self::MARKS * 8) as u64).next_multiple_of(horizon_gpu::QUERY_RESOLVE_BUFFER_ALIGNMENT);
     const BYTES: u64 = Self::VIEWS as u64 * Self::BYTES_A_VIEW;
 
     fn begin(&mut self, gpu: &Gpu, views: usize) {
         self.views = views.min(Self::VIEWS);
         self.queries.get_or_insert_with(|| {
-            let queries = gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+            let queries = gpu.device.create_query_set(&horizon_gpu::QuerySetDescriptor {
                 label: Some("3D steps"),
-                ty: wgpu::QueryType::Timestamp,
+                ty: horizon_gpu::QueryType::Timestamp,
                 count: (Self::VIEWS * Self::MARKS) as u32,
             });
-            let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
+            let usage = horizon_gpu::BufferUsages::QUERY_RESOLVE | horizon_gpu::BufferUsages::COPY_SRC;
             let label = Some("3D step times");
-            let desc = wgpu::BufferDescriptor { label, size: Self::BYTES, usage, mapped_at_creation: false };
+            let desc = horizon_gpu::BufferDescriptor { label, size: Self::BYTES, usage, mapped_at_creation: false };
             (queries, gpu.device.create_buffer(&desc))
         });
         self.recording = self.copies.iter().position(|copy| copy.late.state() == Late::FREE);
@@ -1538,7 +1538,7 @@ impl Timing {
         self.copies[recording].parts.push(ctx.targets.parts.take().map(|parts| parts.found).unwrap_or_default());
     }
 
-    fn end(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    fn end(&mut self, encoder: &mut horizon_gpu::CommandEncoder) {
         let (Some((queries, times)), Some(copy)) = (&self.queries, self.recording.take()) else { return };
         let copy = &self.copies[copy];
         for (view, parts) in copy.parts.iter().enumerate() {
@@ -1551,7 +1551,7 @@ impl Timing {
         copy.late.state.store(Late::RECORDED, Ordering::Release);
     }
 
-    fn receive(&mut self, queue: &wgpu::Queue, stats: &mut Stats3D) {
+    fn receive(&mut self, queue: &horizon_gpu::Queue, stats: &mut Stats3D) {
         let ms = queue.get_timestamp_period() / 1e6;
         for copy in &self.copies {
             copy.late.map();
@@ -1632,10 +1632,10 @@ struct Picks {
 }
 
 struct PickPipeline {
-    pipeline: wgpu::ComputePipeline,
-    layouts: Vec<wgpu::BindGroupLayout>,
-    asks: wgpu::Buffer,
-    answers: wgpu::Buffer,
+    pipeline: horizon_gpu::ComputePipeline,
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
+    asks: horizon_gpu::Buffer,
+    answers: horizon_gpu::Buffer,
     no_strands: Target,
 }
 
@@ -1719,23 +1719,23 @@ fn cs_pick() {
 }
 ";
 
-fn geometry_entries(scene: &SceneResources) -> [wgpu::BindGroupEntry<'_>; 5] {
+fn geometry_entries(scene: &SceneResources) -> [horizon_gpu::BindGroupEntry<'_>; 5] {
     let buffers = [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
     let mut at = 0;
     buffers.map(|buffer| {
         at += 1;
-        wgpu::BindGroupEntry { binding: at - 1, resource: buffer.as_entire_binding() }
+        horizon_gpu::BindGroupEntry { binding: at - 1, resource: buffer.as_entire_binding() }
     })
 }
 
 impl PickPipeline {
     fn new(gpu: &Gpu) -> Self {
         let layouts = PICK.bind_group_layouts(&gpu.device);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some(PICK.entry),
-            source: wgpu::ShaderSource::Wgsl(PICK.source().into()),
+            source: horizon_gpu::ShaderSource::Wgsl(PICK.source().into()),
         });
-        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some(PICK.entry),
             layout: Some(&PICK.pipeline_layout(&gpu.device, &layouts)),
             module: &module,
@@ -1745,7 +1745,7 @@ impl PickPipeline {
         });
         let asks = uniform_buffer(gpu, "picks asked", (PICKS * size_of::<GpuPickAsk>()) as u64);
         let answers = storage_buffer(gpu, "picks", (PICKS * size_of::<GpuPick>()) as u64);
-        let no_strands = Target::new(gpu, "no visible strands", [1, 1], 1, wgpu::TextureFormat::Rg32Uint, wgpu::TextureUsages::empty());
+        let no_strands = Target::new(gpu, "no visible strands", [1, 1], 1, horizon_gpu::TextureFormat::Rg32Uint, horizon_gpu::TextureUsages::empty());
         Self { pipeline, layouts, asks, answers, no_strands }
     }
 }
@@ -1811,30 +1811,30 @@ impl Picks {
         self.slots.iter().any(|slot| slot.stage == PickStage::Recording && slot.view == view)
     }
 
-    fn record(&mut self, ctx: &mut FrameContext<'_>, previous: Option<&wgpu::Buffer>) {
+    fn record(&mut self, ctx: &mut FrameContext<'_>, previous: Option<&horizon_gpu::Buffer>) {
         let view = ctx.view_index;
         let here = |slot: &PickSlot| slot.stage == PickStage::Recording && slot.view == view;
         let (Some(pipeline), true) = (&self.pipeline, self.slots.iter().any(here)) else { return };
-        let ask = wgpu::BufferBinding {
+        let ask = horizon_gpu::BufferBinding {
             buffer: &pipeline.asks,
             offset: 0,
             size: std::num::NonZeroU64::new(size_of::<GpuPickAsk>() as u64),
         };
-        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let entry = |binding, resource| horizon_gpu::BindGroupEntry { binding, resource };
         let strands = ctx.targets.strand_ids.as_ref().filter(|_| ctx.view.pick_strands && ctx.targets.strands_answer).unwrap_or(&pipeline.no_strands);
-        let own = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let own = ctx.gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("pick"),
             layout: &pipeline.layouts[0],
             entries: &[
                 entry(0, previous.unwrap_or(&ctx.targets.uniform).as_entire_binding()),
-                entry(1, wgpu::BindingResource::TextureView(if previous.is_some() { &pipeline.no_strands.view } else { &ctx.targets.visibility.view })),
-                entry(2, wgpu::BindingResource::Buffer(ask)),
+                entry(1, horizon_gpu::BindingResource::TextureView(if previous.is_some() { &pipeline.no_strands.view } else { &ctx.targets.visibility.view })),
+                entry(2, horizon_gpu::BindingResource::Buffer(ask)),
                 entry(3, pipeline.answers.as_entire_binding()),
-                entry(4, wgpu::BindingResource::TextureView(&strands.view)),
-                entry(5, wgpu::BindingResource::TextureView(&ctx.targets.depth.view)),
+                entry(4, horizon_gpu::BindingResource::TextureView(&strands.view)),
+                entry(5, horizon_gpu::BindingResource::TextureView(&ctx.targets.depth.view)),
             ],
         });
-        let geometry = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let geometry = ctx.gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("pick geometry"),
             layout: &pipeline.layouts[1],
             entries: &geometry_entries(ctx.scene),
@@ -1849,7 +1849,7 @@ impl Picks {
         }
     }
 
-    fn end(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    fn end(&mut self, encoder: &mut horizon_gpu::CommandEncoder) {
         let Some(pipeline) = &self.pipeline else { return };
         let bytes = size_of::<GpuPick>() as u64;
         for (at, slot) in self.slots.iter_mut().enumerate().filter(|(_, slot)| slot.stage == PickStage::Recorded) {
@@ -1893,8 +1893,8 @@ impl PickSlot {
 
 /// Draws a color of its own for every cluster over the layer, for [`DebugView::Clusters`].
 struct Painter {
-    pipeline: wgpu::RenderPipeline,
-    layouts: Vec<wgpu::BindGroupLayout>,
+    pipeline: horizon_gpu::RenderPipeline,
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
 }
 
 const PAINT: PassDesc = PassDesc {
@@ -1962,14 +1962,14 @@ impl Painter {
     fn new(gpu: &Gpu) -> Self {
         let layouts = PAINT.bind_group_layouts(&gpu.device);
         let layout = PAINT.pipeline_layout(&gpu.device, &layouts);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some(PAINT.entry),
-            source: wgpu::ShaderSource::Wgsl(PAINT.source().into()),
+            source: horizon_gpu::ShaderSource::Wgsl(PAINT.source().into()),
         });
-        let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some(PAINT.entry),
             layout: Some(&layout),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &module,
                 entry_point: Some(PAINT.entry),
                 compilation_options: Default::default(),
@@ -1978,7 +1978,7 @@ impl Painter {
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &module,
                 entry_point: Some(PAINT.also[0]),
                 compilation_options: Default::default(),
@@ -1991,28 +1991,28 @@ impl Painter {
     }
 
     fn record(&self, ctx: &mut FrameContext<'_>) {
-        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
-        let own = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let entry = |binding, resource| horizon_gpu::BindGroupEntry { binding, resource };
+        let own = ctx.gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("paint"),
             layout: &self.layouts[0],
             entries: &[
                 entry(0, ctx.targets.uniform.as_entire_binding()),
-                entry(1, wgpu::BindingResource::TextureView(&ctx.targets.visibility.view)),
+                entry(1, horizon_gpu::BindingResource::TextureView(&ctx.targets.visibility.view)),
                 entry(2, ctx.scene.environment.as_entire_binding()),
             ],
         });
-        let geometry = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let geometry = ctx.gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("paint geometry"),
             layout: &self.layouts[1],
             entries: &geometry_entries(ctx.scene),
         });
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some(PAINT.entry),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: &ctx.targets.layer.view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::BLACK), store: horizon_gpu::StoreOp::Store },
             })],
             ..Default::default()
         });
@@ -2531,7 +2531,7 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn the_shaders_of_the_renderer_are_valid_and_match_their_layouts() {
-        use wgpu::naga::{front::wgsl, valid};
+        use horizon_gpu::naga::{front::wgsl, valid};
         let counts = hardware_counts::source();
         let module = wgsl::parse_str(&counts).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&counts)));
         let checked = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all()).validate(&module);
@@ -2576,8 +2576,8 @@ mod tests {
             fn new(instances: u32) -> Self {
                 assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
                 let instance = match std::env::var("HORIZON_RASTER_TEST_BACKEND").as_deref() {
-                    Ok("Vulkan") => GraphicsDevice::instance_3d_on(wgpu::Backends::VULKAN),
-                    Ok("Metal") => GraphicsDevice::instance_3d_on(wgpu::Backends::METAL),
+                    Ok("Vulkan") => GraphicsDevice::instance_3d_on(horizon_gpu::Backends::VULKAN),
+                    Ok("Metal") => GraphicsDevice::instance_3d_on(horizon_gpu::Backends::METAL),
                     _ => GraphicsDevice::instance_3d(),
                 };
                 let (device, caps) = pollster::block_on(GraphicsDevice::request_3d(&instance, None)).unwrap();
@@ -2605,7 +2605,7 @@ mod tests {
                 self.render.prepare(&self.world);
                 self.render.encode(&mut encoder, &self.world, &mut self.layers);
                 self.device.queue.submit([encoder.finish()]);
-                self.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                self.device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
                 self.world.meshes.clear();
             }
 
@@ -2613,7 +2613,7 @@ mod tests {
                 let mut encoder = self.device.device.create_command_encoder(&Default::default());
                 assert!(self.render.touch_up(&mut encoder, &self.world, &mut self.layers));
                 self.device.queue.submit([encoder.finish()]);
-                self.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                self.device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
             }
 
             /// Its rows are a multiple of 256 bytes as they are.
@@ -2624,13 +2624,13 @@ mod tests {
                 let bytes = u64::from(row * size.height);
                 let copy = Late::new(&self.render.gpu, "picture read-back", bytes);
                 let mut encoder = self.device.device.create_command_encoder(&Default::default());
-                let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
-                let into = wgpu::TexelCopyBufferInfo { buffer: &copy.buffer, layout };
+                let layout = horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+                let into = horizon_gpu::TexelCopyBufferInfo { buffer: &copy.buffer, layout };
                 encoder.copy_texture_to_buffer(view.texture().as_image_copy(), into, size);
                 self.device.queue.submit([encoder.finish()]);
                 copy.state.store(Late::RECORDED, Ordering::Release);
                 copy.map();
-                self.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                self.device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
                 copy.take(<[u8]>::to_vec).unwrap().unwrap()
             }
 
@@ -2643,7 +2643,7 @@ mod tests {
                 self.device.queue.submit([encoder.finish()]);
                 copy.state.store(Late::RECORDED, Ordering::Release);
                 copy.map();
-                self.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                self.device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
                 copy.take(|bytes| bytemuck::cast_slice(bytes).to_vec()).unwrap().unwrap()
             }
         }
@@ -2668,7 +2668,7 @@ mod tests {
             let rig = Rig::new(1);
             let device = &rig.device.device;
             let to = storage_buffer(&rig.render.gpu, "test", 64);
-            let mut belt = wgpu::util::StagingBelt::new(device.clone(), 256);
+            let mut belt = horizon_gpu::util::StagingBelt::new(device.clone(), 256);
             let mut encoder = device.create_command_encoder(&Default::default());
             crate::inputs::put(&mut belt, &mut encoder, &to, 0, &[1; 64]);
             device.on_uncaptured_error(Arc::new(|_| {}));
@@ -2909,7 +2909,7 @@ mod tests {
                     rig.render.encode(&mut encoder, &rig.world, &mut rig.layers);
                     rig.device.queue.submit([encoder.finish()]);
                     busy_ms = since.elapsed().as_secs_f32() * 1e3;
-                    rig.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                    rig.device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
                     let waited_ms = since.elapsed().as_secs_f32() * 1e3 - busy_ms;
                     let stats = rig.render.stats();
                     if frame > 0 && stats.light_probe_faces > 0 {
@@ -2979,7 +2979,7 @@ mod tests {
             let ticket = rig.render.pick(0, [160, 100]);
             rig.touch_up();
             rig.render.receive_picks();
-            rig.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            rig.device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
             let PickAnswer::Hit(again) = rig.render.picked(ticket) else { panic!("nothing was hit") };
             assert_eq!((again.instance, again.entity), (hit.instance, hit.entity));
             // Every frame looks a part of a pixel past the last one.

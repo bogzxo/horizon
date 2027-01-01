@@ -10,7 +10,7 @@ use horizon_nanite::gpu::{
     CLASS_CLEARCOAT, CLASS_FOLIAGE, CLASS_GROUND, CLASS_PROTOTYPE, CLASS_STANDARD, CLASS_UNLIT, CLASSES, GpuMaterial, GpuView, KERNEL_ALL, KERNEL_DETAIL, KERNEL_DETAIL_LAYER, KERNEL_LAYER, KERNEL_RELIEF, KERNEL_RELIEF_DETAIL, KERNELS,
     MATERIAL_SLOPE_ACCENT,
 };
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
 
 use self::textures::{MapArrays, MapError, map_bindings};
 use crate::at_once::{at_once, join};
@@ -37,7 +37,7 @@ const C: ShaderStages = ShaderStages::COMPUTE;
 /// Group 1 as `geometry.wgsl` declares it.
 const GEOMETRY_GROUP: &[BindGroupLayoutEntry] = &[storage(0, C), storage(1, C), storage(2, C), storage(3, C), storage(4, C)];
 
-const fn written(binding: u32, format: wgpu::TextureFormat) -> BindGroupLayoutEntry {
+const fn written(binding: u32, format: horizon_gpu::TextureFormat) -> BindGroupLayoutEntry {
     storage_texture(binding, C, StorageTextureAccess::WriteOnly, format)
 }
 
@@ -59,7 +59,7 @@ const MATERIAL_GROUP: &[BindGroupLayoutEntry] = &[
     storage(1, C),
     storage(2, C),
     uniform::<CrownTable>(3, C),
-    texture(4, C, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D3),
+    texture(4, C, horizon_gpu::TextureSampleType::Float { filterable: true }, horizon_gpu::TextureViewDimension::D3),
     texture_uint(5, C),
 ];
 /// The same with the map of what is under a roof.
@@ -189,7 +189,7 @@ fn shade_entries(targets: &ViewResources) -> [(u32, BindingResource<'_>); 6] {
     ]
 }
 
-fn with_groups<'a>(encoder: &'a mut Commands<'_>, groups: [&wgpu::BindGroup; 4]) -> &'a mut wgpu::ComputePass<'static> {
+fn with_groups<'a>(encoder: &'a mut Commands<'_>, groups: [&horizon_gpu::BindGroup; 4]) -> &'a mut horizon_gpu::ComputePass<'static> {
     let pass = encoder.compute("cs_shade");
     (0..).zip(groups).for_each(|(at, group)| pass.set_bind_group(at, group, &[]));
     pass
@@ -276,28 +276,28 @@ impl PrototypePreset {
 }
 
 struct Stage {
-    pipeline: wgpu::ComputePipeline,
-    layouts: Vec<wgpu::BindGroupLayout>,
+    pipeline: horizon_gpu::ComputePipeline,
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
 }
 
 impl Stage {
-    fn new(gpu: &Gpu, pass: &PassDesc, module: &wgpu::ShaderModule, constants: &[(&str, f64)]) -> Self {
+    fn new(gpu: &Gpu, pass: &PassDesc, module: &horizon_gpu::ShaderModule, constants: &[(&str, f64)]) -> Self {
         let layouts = pass.bind_group_layouts(&gpu.device);
-        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some(pass.entry),
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
             module,
             entry_point: Some(pass.entry),
-            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+            compilation_options: horizon_gpu::PipelineCompilationOptions { constants, ..Default::default() },
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { pipeline, layouts }
     }
 
-    fn bind(&self, gpu: &Gpu, group: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
+    fn bind(&self, gpu: &Gpu, group: usize, entries: &[(u32, BindingResource<'_>)]) -> horizon_gpu::BindGroup {
         let entries: Vec<_> =
-            entries.iter().map(|(binding, r)| wgpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
-        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            entries.iter().map(|(binding, r)| horizon_gpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
+        gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("materials"),
             layout: &self.layouts[group],
             entries: &entries,
@@ -307,18 +307,18 @@ impl Stage {
 
 /// Dispatch arguments and lists of tiles of every class. Views use it one after the other.
 struct Tiles {
-    buffer: wgpu::Buffer,
+    buffer: horizon_gpu::Buffer,
     /// Copied over the arguments at the start of a view.
-    template: wgpu::Buffer,
+    template: horizon_gpu::Buffer,
     /// Tiles a list has room for.
     capacity: u32,
 }
 
 impl Tiles {
     fn new(gpu: &Gpu, capacity: u32) -> Self {
-        use wgpu::BufferUsages as U;
+        use horizon_gpu::BufferUsages as U;
         let make = |label, size, usage| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+            gpu.device.create_buffer(&horizon_gpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
         };
         let bytes = ARGS_BYTES + u64::from(capacity) * u64::from(CLASSES) * 4;
         let buffer = make("tiles by class", bytes, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
@@ -333,17 +333,17 @@ struct SceneGroups {
     generation: u64,
     /// Of the textures with what grows.
     growths: u64,
-    geometry: wgpu::BindGroup,
-    classify: wgpu::BindGroup,
-    shade: wgpu::BindGroup,
+    geometry: horizon_gpu::BindGroup,
+    classify: horizon_gpu::BindGroup,
+    shade: horizon_gpu::BindGroup,
 }
 
 /// Bind groups that hold as long as `ViewResources::generation` does.
 struct ViewGroups {
     generation: u64,
-    classify: wgpu::BindGroup,
-    shade: wgpu::BindGroup,
-    motion: wgpu::BindGroup,
+    classify: horizon_gpu::BindGroup,
+    shade: horizon_gpu::BindGroup,
+    motion: horizon_gpu::BindGroup,
 }
 
 pub struct Material {
@@ -353,17 +353,17 @@ pub struct Material {
     classify_moves: Option<Stage>,
     arrays: MapArrays,
     tiles: Tiles,
-    crowns: wgpu::Buffer,
+    crowns: horizon_gpu::Buffer,
     profiles: Option<std::sync::Arc<CrownTable>>,
     growths: Growths,
     scene: Option<SceneGroups>,
     views: Vec<Option<ViewGroups>>,
     /// With the generation of the maps.
-    maps: Option<(u64, wgpu::BindGroup)>,
+    maps: Option<(u64, horizon_gpu::BindGroup)>,
     /// In the order of [`WETTED`], without the last if nothing is plain.
     wet: Late<Vec<Stage>>,
     /// Group 0 of those by view, for the generations of the view and of the scene.
-    wet_views: Vec<Option<([u64; 2], wgpu::BindGroup)>>,
+    wet_views: Vec<Option<([u64; 2], horizon_gpu::BindGroup)>>,
     /// In the order of [`KERNELS`], each made when a material first needs it.
     kernels: Box<[Late<Stage>; KERNELS.len()]>,
     wet_kernels: Box<[Late<Stage>; KERNELS.len()]>,
@@ -385,10 +385,10 @@ impl Material {
             classify_moves,
             arrays: MapArrays::new(gpu),
             tiles: Tiles::new(gpu, 1),
-            crowns: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            crowns: gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("tree crown profiles"),
                 size: size_of::<CrownTable>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             profiles: None,
@@ -431,8 +431,8 @@ impl Material {
 
     /// The shader of one list of tiles.
     fn kernel(gpu: &Gpu, pass: usize, list: u32) -> Stage {
-        let source = wgpu::ShaderSource::Wgsl(PASSES[pass].source().into());
-        let module = crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some("kernels.wgsl"), source });
+        let source = horizon_gpu::ShaderSource::Wgsl(PASSES[pass].source().into());
+        let module = crate::trial::our_module(&gpu.device, horizon_gpu::ShaderModuleDescriptor { label: Some("kernels.wgsl"), source });
         let has = |lists: &[u32]| f64::from(u8::from(lists.contains(&list)));
         let constants = [
             ("KERNEL_LIST", f64::from(list)),
@@ -475,15 +475,15 @@ impl Material {
 
     fn classify_moves(gpu: &Gpu) -> Stage {
         let pass = &PASSES[CLASSIFY_MOVES_PASS];
-        let source = wgpu::ShaderSource::Wgsl(pass.source().into());
-        let module = crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source });
+        let source = horizon_gpu::ShaderSource::Wgsl(pass.source().into());
+        let module = crate::trial::our_module(&gpu.device, horizon_gpu::ShaderModuleDescriptor { label: Some(pass.entry), source });
         Stage::new(gpu, pass, &module, &[])
     }
 
     fn stages(gpu: &Gpu, sun: bool) -> Vec<Stage> {
         let module = |label, pass: usize| {
-            let source = wgpu::ShaderSource::Wgsl(PASSES[pass].source().into());
-            crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(label), source })
+            let source = horizon_gpu::ShaderSource::Wgsl(PASSES[pass].source().into());
+            crate::trial::our_module(&gpu.device, horizon_gpu::ShaderModuleDescriptor { label: Some(label), source })
         };
         let (classify, shade) = (module("classify.wgsl", CLASSIFY_PASS), module("shade.wgsl", SHADE_PASS));
         let ground = module("ground.wgsl", GROUND_PASS);
@@ -498,8 +498,8 @@ impl Material {
 
     fn wet_stages(gpu: &Gpu) -> Vec<Stage> {
         let module = |label, pass: usize| {
-            let source = wgpu::ShaderSource::Wgsl(PASSES[pass].source().into());
-            crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(label), source })
+            let source = horizon_gpu::ShaderSource::Wgsl(PASSES[pass].source().into());
+            crate::trial::our_module(&gpu.device, horizon_gpu::ShaderModuleDescriptor { label: Some(label), source })
         };
         let place = |wetted: usize| WETTED.iter().position(|pass| *pass == wetted).unwrap_or(0);
         let shade = module("shade.wgsl, wet", WET_PASS);
@@ -548,7 +548,7 @@ impl Material {
     }
 
     fn scene_groups(&self, gpu: &Gpu, scene: &SceneResources) -> SceneGroups {
-        let bind = |stage: usize, group, buffers: &[&wgpu::Buffer]| {
+        let bind = |stage: usize, group, buffers: &[&horizon_gpu::Buffer]| {
             let entries: Vec<_> = (0..).zip(buffers).map(|(at, b)| (at, b.as_entire_binding())).collect();
             self.stages[stage].bind(gpu, group, &entries)
         };
@@ -651,13 +651,13 @@ impl Material {
         let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
         ctx.encoder.copy_buffer_to_buffer(&self.tiles.template, 0, &self.tiles.buffer, 0, ARGS_BYTES);
         // Here and not in `shade`, where it would stand between two compute passes.
-        ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("clear HDR"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: &ctx.targets.hdr.view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT), store: horizon_gpu::StoreOp::Store },
             })],
             ..Default::default()
         });
@@ -685,7 +685,7 @@ impl Material {
             _ => None,
         };
         // Unlit surfaces have no wet version, so group 0 changes from one to the other.
-        let set = |pass: &mut wgpu::ComputePass<'static>, at: usize| {
+        let set = |pass: &mut horizon_gpu::ComputePass<'static>, at: usize| {
             let place = WETTED.iter().position(|wetted| *wetted == at);
             match wet {
                 Some((stages, group)) => {

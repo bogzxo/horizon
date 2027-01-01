@@ -45,7 +45,7 @@ pub(super) struct SeparableBlur {
 impl SeparableBlur {
     pub(super) fn new(
         gpu: &GraphicsDevice,
-        format: wgpu::TextureFormat,
+        format: horizon_gpu::TextureFormat,
         label: &str,
     ) -> Result<Self, GraphicsError> {
         Ok(Self {

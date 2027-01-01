@@ -5,7 +5,7 @@ use crate::{GraphicsDevice, GraphicsError, RenderTarget};
 use super::{PostContext, PostEffect};
 
 const SOFTEST_SCAN: f32 = -5.0;
-const TUBE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const TUBE_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rgba8UnormSrgb;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -30,25 +30,25 @@ struct CrtUniform {
 
 struct TubeTarget {
     size: [u32; 2],
-    _texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    _texture: horizon_gpu::Texture,
+    view: horizon_gpu::TextureView,
 }
 
 impl TubeTarget {
     fn new(gpu: &GraphicsDevice, width: u32, height: u32) -> Result<Self, GraphicsError> {
         gpu.check_size(width, height)?;
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
             label: Some("Horizon CRT tube target"),
-            size: wgpu::Extent3d {
+            size: horizon_gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: horizon_gpu::TextureDimension::D2,
             format: TUBE_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: horizon_gpu::TextureUsages::RENDER_ATTACHMENT | horizon_gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -62,9 +62,9 @@ impl TubeTarget {
 }
 
 struct FullscreenPass {
-    bind_group_layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-    uniform: wgpu::Buffer,
+    bind_group_layout: horizon_gpu::BindGroupLayout,
+    pipeline: horizon_gpu::RenderPipeline,
+    uniform: horizon_gpu::Buffer,
 }
 
 impl FullscreenPass {
@@ -72,41 +72,41 @@ impl FullscreenPass {
         gpu: &GraphicsDevice,
         label: &str,
         wgsl: &str,
-        target_format: wgpu::TextureFormat,
+        target_format: horizon_gpu::TextureFormat,
         uniform_size: u64,
     ) -> Self {
         let shader = gpu
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(horizon_gpu::ShaderModuleDescriptor {
                 label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+                source: horizon_gpu::ShaderSource::Wgsl(wgsl.into()),
             });
         let bind_group_layout =
             gpu.device
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                .create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
                     label: Some(label),
                     entries: &[
-                        wgpu::BindGroupLayoutEntry {
+                        horizon_gpu::BindGroupLayoutEntry {
                             binding: 0,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                                view_dimension: wgpu::TextureViewDimension::D2,
+                            visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                            ty: horizon_gpu::BindingType::Texture {
+                                sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: horizon_gpu::TextureViewDimension::D2,
                                 multisampled: false,
                             },
                             count: None,
                         },
-                        wgpu::BindGroupLayoutEntry {
+                        horizon_gpu::BindGroupLayoutEntry {
                             binding: 1,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                            ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
                             count: None,
                         },
-                        wgpu::BindGroupLayoutEntry {
+                        horizon_gpu::BindGroupLayoutEntry {
                             binding: 2,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
+                            visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                            ty: horizon_gpu::BindingType::Buffer {
+                                ty: horizon_gpu::BufferBindingType::Uniform,
                                 has_dynamic_offset: false,
                                 min_binding_size: None,
                             },
@@ -116,42 +116,42 @@ impl FullscreenPass {
                 });
         let layout = gpu
             .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            .create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &[Some(&bind_group_layout)],
                 immediate_size: 0,
             });
         let pipeline = gpu
             .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            .create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState {
+                vertex: horizon_gpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    compilation_options: horizon_gpu::PipelineCompilationOptions::default(),
                     buffers: &[],
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(horizon_gpu::FragmentState {
                     module: &shader,
                     entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
+                    compilation_options: horizon_gpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(horizon_gpu::ColorTargetState {
                         format: target_format,
                         blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: horizon_gpu::ColorWrites::ALL,
                     })],
                 }),
-                primitive: wgpu::PrimitiveState::default(),
+                primitive: horizon_gpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
+                multisample: horizon_gpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: crate::pipeline_store::of(&gpu.device).cache(),
             });
-        let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some(label),
             size: uniform_size,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
@@ -164,41 +164,41 @@ impl FullscreenPass {
     fn draw(
         &self,
         gpu: &GraphicsDevice,
-        encoder: &mut wgpu::CommandEncoder,
-        sampler: &wgpu::Sampler,
-        source: &wgpu::TextureView,
-        target: &wgpu::TextureView,
+        encoder: &mut horizon_gpu::CommandEncoder,
+        sampler: &horizon_gpu::Sampler,
+        source: &horizon_gpu::TextureView,
+        target: &horizon_gpu::TextureView,
         uniform_bytes: &[u8],
         label: &str,
     ) {
         gpu.queue.write_buffer(&self.uniform, 0, uniform_bytes);
-        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some(label),
             layout: &self.bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source),
+                    resource: horizon_gpu::BindingResource::TextureView(source),
                 },
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
+                    resource: horizon_gpu::BindingResource::Sampler(sampler),
                 },
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 2,
                     resource: self.uniform.as_entire_binding(),
                 },
             ],
         });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some(label),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: target,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
+                ops: horizon_gpu::Operations {
+                    load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT),
+                    store: horizon_gpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: None,
@@ -215,11 +215,11 @@ impl FullscreenPass {
 struct CrtGpu {
     shrink: FullscreenPass,
     tube: FullscreenPass,
-    sampler: wgpu::Sampler,
+    sampler: horizon_gpu::Sampler,
 }
 
 impl CrtGpu {
-    fn new(gpu: &GraphicsDevice, format: wgpu::TextureFormat) -> Self {
+    fn new(gpu: &GraphicsDevice, format: horizon_gpu::TextureFormat) -> Self {
         let shrink = FullscreenPass::new(
             gpu,
             "Horizon CRT shrink",
@@ -234,12 +234,12 @@ impl CrtGpu {
             format,
             size_of::<CrtUniform>() as u64,
         );
-        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = gpu.device.create_sampler(&horizon_gpu::SamplerDescriptor {
             label: Some("Horizon CRT sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: horizon_gpu::AddressMode::ClampToEdge,
+            address_mode_v: horizon_gpu::AddressMode::ClampToEdge,
+            mag_filter: horizon_gpu::FilterMode::Linear,
+            min_filter: horizon_gpu::FilterMode::Linear,
             ..Default::default()
         });
         Self {
@@ -333,7 +333,7 @@ impl CrtEffect {
     pub fn prepare(&mut self, gpu: &GraphicsDevice) {
         self.prepare_for(gpu, RenderTarget::FORMAT);
     }
-    fn prepare_for(&mut self, gpu: &GraphicsDevice, format: wgpu::TextureFormat) {
+    fn prepare_for(&mut self, gpu: &GraphicsDevice, format: horizon_gpu::TextureFormat) {
         if self.attachment.changed(gpu, format) {
             self.gpu = None;
             self.small = None;

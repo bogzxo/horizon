@@ -695,13 +695,13 @@ impl ResizeShow {
                 // Present one more frame at SIZE and flush GPU before taking the baseline memory snapshot.
                 engine.tick(1.0 / 60.0);
                 presenter.present_engine(&mut engine, &mut vec![]).unwrap();
-                crate::graphics::poll(&presenter.gpu.device, wgpu::PollType::wait_indefinitely());
+                crate::graphics::poll(&presenter.gpu.device, horizon_gpu::PollType::wait_indefinitely());
                 mem_after_10 = CardMemory::of(&presenter.gpu.device);
             }
         }
 
         let after = settle_for(&mut engine, &mut presenter, 40, 20);
-        crate::graphics::poll(&presenter.gpu.device, wgpu::PollType::wait_indefinitely());
+        crate::graphics::poll(&presenter.gpu.device, horizon_gpu::PollType::wait_indefinitely());
         let mem_after_100 = CardMemory::of(&presenter.gpu.device).unwrap();
         let mem_after_10 = mem_after_10.unwrap();
 

@@ -1789,8 +1789,8 @@ impl OcclusionField2D {
 
 struct CachedOcclusion {
     size: [u32; 2],
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    texture: horizon_gpu::Texture,
+    view: horizon_gpu::TextureView,
 }
 
 /// Two pass 3x3 chamfer distance transform of the cells `solid` says are blocked: `0` for a
@@ -1857,17 +1857,17 @@ fn chamfer_field(
 /// The cells of the light cell grid, two `Rgba16Float` textures the cell pass renders into.
 struct CellTextures {
     capacity: [u32; 2],
-    _light: wgpu::Texture,
-    light_view: wgpu::TextureView,
-    _extra: wgpu::Texture,
-    extra_view: wgpu::TextureView,
+    _light: horizon_gpu::Texture,
+    light_view: horizon_gpu::TextureView,
+    _extra: horizon_gpu::Texture,
+    extra_view: horizon_gpu::TextureView,
 }
 
 /// The walls and sprites distance field of the C# ambient occlusion, two half floats a texel.
 struct CachedSdf {
     size: [u32; 2],
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    texture: horizon_gpu::Texture,
+    view: horizon_gpu::TextureView,
 }
 
 /// What the light cells keep between frames.
@@ -1896,13 +1896,13 @@ impl Default for CellState {
     }
 }
 
-fn surface_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn surface_entry(binding: u32) -> horizon_gpu::BindGroupLayoutEntry {
+    horizon_gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
+        visibility: horizon_gpu::ShaderStages::FRAGMENT,
+        ty: horizon_gpu::BindingType::Texture {
+            sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+            view_dimension: horizon_gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
@@ -1914,28 +1914,28 @@ fn shader_source() -> String {
 }
 
 fn make_target_texture(
-    device: &wgpu::Device,
+    device: &horizon_gpu::Device,
     label: &str,
     size: [u32; 2],
-    format: wgpu::TextureFormat,
-    usage: wgpu::TextureUsages,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    format: horizon_gpu::TextureFormat,
+    usage: horizon_gpu::TextureUsages,
+) -> (horizon_gpu::Texture, horizon_gpu::TextureView) {
+    let texture = device.create_texture(&horizon_gpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d {
+        size: horizon_gpu::Extent3d {
             width: size[0].max(1),
             height: size[1].max(1),
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: horizon_gpu::TextureDimension::D2,
         format,
         usage,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&horizon_gpu::TextureViewDescriptor::default());
     (texture, view)
 }
 
@@ -1955,39 +1955,39 @@ struct ScratchBuffers {
 #[derive(Clone, Copy, Default)]
 pub struct SurfaceMaps<'a> {
     /// The normals, the baked openness and the self-light, `Canvas::surface_pass`.
-    pub surface: Option<&'a wgpu::TextureView>,
+    pub surface: Option<&'a horizon_gpu::TextureView>,
     /// The openness of the geometry, `Canvas::geometry_canvas`.
-    pub geometry: Option<&'a wgpu::TextureView>,
+    pub geometry: Option<&'a horizon_gpu::TextureView>,
     /// See [`MATERIAL_CLEAR`], `Canvas::material_pass`.
-    pub material: Option<&'a wgpu::TextureView>,
+    pub material: Option<&'a horizon_gpu::TextureView>,
     /// Roughness, metalness and openness, `Canvas::pbr_pass`.
-    pub pbr: Option<&'a wgpu::TextureView>,
+    pub pbr: Option<&'a horizon_gpu::TextureView>,
     /// The light surfaces give off, `Canvas::emissive_pass`.
-    pub emissive: Option<&'a wgpu::TextureView>,
+    pub emissive: Option<&'a horizon_gpu::TextureView>,
 }
 
 /// GPU renderer for 2D lighting. Samples a scene texture and writes a lit output texture.
 pub struct RendererLight2D {
-    pipeline: wgpu::RenderPipeline,
-    bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    occlusion_sampler: wgpu::Sampler,
-    uniform_buffer: wgpu::Buffer,
-    lights_buffer: wgpu::Buffer,
-    tile_header_buffer: wgpu::Buffer,
-    tile_index_buffer: wgpu::Buffer,
-    emissive_buffer: wgpu::Buffer,
+    pipeline: horizon_gpu::RenderPipeline,
+    bind_group_layout: horizon_gpu::BindGroupLayout,
+    sampler: horizon_gpu::Sampler,
+    occlusion_sampler: horizon_gpu::Sampler,
+    uniform_buffer: horizon_gpu::Buffer,
+    lights_buffer: horizon_gpu::Buffer,
+    tile_header_buffer: horizon_gpu::Buffer,
+    tile_index_buffer: horizon_gpu::Buffer,
+    emissive_buffer: horizon_gpu::Buffer,
     max_lights: usize,
     max_tiles: usize,
     max_indices_per_tile: usize,
     tile_size_px: u32,
     scratch: Mutex<ScratchBuffers>,
     /// The pass that works the light cells out, see `cells.rs`.
-    cells_pipeline: wgpu::RenderPipeline,
+    cells_pipeline: horizon_gpu::RenderPipeline,
     cells: Mutex<CellState>,
     /// One cell and one distance texel of nothing, bound where there are no cells or no field.
-    dummy_cells: (wgpu::Texture, wgpu::TextureView),
-    dummy_sdf: (wgpu::Texture, wgpu::TextureView),
+    dummy_cells: (horizon_gpu::Texture, horizon_gpu::TextureView),
+    dummy_sdf: (horizon_gpu::Texture, horizon_gpu::TextureView),
     /// How the highlights of shiny pixels of the material texture look.
     specular: Mutex<SpecularOptions>,
     max_peak: Mutex<f32>,
@@ -2046,15 +2046,15 @@ struct GpuTileHeader {
 }
 
 /// What the cells of the lighting are made of: colour and the occlusion of two kinds in the alpha.
-const CELL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const CELL_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rgba16Float;
 /// The distance to the walls and to the sprites, in world units.
-const SDF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+const SDF_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rg16Float;
 
 /// Compiles pipelines at the same time, each of which can take a good part of a second.
 #[cfg(not(target_arch = "wasm32"))]
 fn at_once<const N: usize>(
-    jobs: [&(dyn Fn() -> wgpu::RenderPipeline + Sync); N],
-) -> [wgpu::RenderPipeline; N] {
+    jobs: [&(dyn Fn() -> horizon_gpu::RenderPipeline + Sync); N],
+) -> [horizon_gpu::RenderPipeline; N] {
     std::thread::scope(|scope| {
         jobs.map(|job| scope.spawn(job))
             .map(|job| job.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
@@ -2063,7 +2063,7 @@ fn at_once<const N: usize>(
 
 /// One after the other, a page has the one thread.
 #[cfg(target_arch = "wasm32")]
-fn at_once<const N: usize>(jobs: [&dyn Fn() -> wgpu::RenderPipeline; N]) -> [wgpu::RenderPipeline; N] {
+fn at_once<const N: usize>(jobs: [&dyn Fn() -> horizon_gpu::RenderPipeline; N]) -> [horizon_gpu::RenderPipeline; N] {
     jobs.map(|job| job())
 }
 
@@ -2075,143 +2075,143 @@ impl RendererLight2D {
     pub const DEFAULT_TILE_SIZE_PX: u32 = 32;
     pub const MAX_OCCLUSION_DIM: u32 = 512;
 
-    pub fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    pub fn new(device: &horizon_gpu::Device, output_format: horizon_gpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("horizon-lighting-2d"),
-            source: wgpu::ShaderSource::Wgsl(shader_source().into()),
+            source: horizon_gpu::ShaderSource::Wgsl(shader_source().into()),
         });
 
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let bind_group_layout = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some("horizon-lighting-2d-bgl"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 10,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 9,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 6,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 7,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 8,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 11,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 12,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 13,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
@@ -2221,12 +2221,12 @@ impl RendererLight2D {
                 surface_entry(16),
                 surface_entry(17),
                 // The material of the G-buffer, see `material.rs`.
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 14,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
@@ -2234,41 +2234,41 @@ impl RendererLight2D {
             ],
         });
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
             label: Some("horizon-lighting-2d-pl"),
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
 
-        let cells_pipeline = || device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let cells_pipeline = || device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some("horizon-lighting-2d-cells-pipeline"),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: horizon_gpu::PipelineCompilationOptions::default(),
                 buffers: &[],
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_cells"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: horizon_gpu::PipelineCompilationOptions::default(),
                 targets: &[
-                    Some(wgpu::ColorTargetState {
+                    Some(horizon_gpu::ColorTargetState {
                         format: CELL_FORMAT,
                         blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: horizon_gpu::ColorWrites::ALL,
                     }),
-                    Some(wgpu::ColorTargetState {
+                    Some(horizon_gpu::ColorTargetState {
                         format: CELL_FORMAT,
                         blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: horizon_gpu::ColorWrites::ALL,
                     }),
                 ],
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: horizon_gpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: horizon_gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: horizon_graphics::pipeline_store::of(device).cache(),
         });
@@ -2277,86 +2277,86 @@ impl RendererLight2D {
             "horizon-lighting-2d-no-cells",
             [1, 1],
             CELL_FORMAT,
-            wgpu::TextureUsages::TEXTURE_BINDING,
+            horizon_gpu::TextureUsages::TEXTURE_BINDING,
         );
         let dummy_sdf = make_target_texture(
             device,
             "horizon-lighting-2d-no-sdf",
             [1, 1],
             SDF_FORMAT,
-            wgpu::TextureUsages::TEXTURE_BINDING,
+            horizon_gpu::TextureUsages::TEXTURE_BINDING,
         );
 
-        let pipeline = || device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = || device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some("horizon-lighting-2d-pipeline"),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: horizon_gpu::PipelineCompilationOptions::default(),
                 buffers: &[],
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
+                compilation_options: horizon_gpu::PipelineCompilationOptions::default(),
+                targets: &[Some(horizon_gpu::ColorTargetState {
                     format: output_format,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: horizon_gpu::ColorWrites::ALL,
                 })],
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: horizon_gpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: horizon_gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: horizon_graphics::pipeline_store::of(device).cache(),
         });
 
         let [cells_pipeline, pipeline] = at_once([&cells_pipeline, &pipeline]);
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = device.create_sampler(&horizon_gpu::SamplerDescriptor {
             label: Some("horizon-lighting-2d-sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: horizon_gpu::FilterMode::Linear,
+            min_filter: horizon_gpu::FilterMode::Linear,
             ..Default::default()
         });
-        let occlusion_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let occlusion_sampler = device.create_sampler(&horizon_gpu::SamplerDescriptor {
             label: Some("horizon-lighting-2d-occ-sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: horizon_gpu::FilterMode::Linear,
+            min_filter: horizon_gpu::FilterMode::Linear,
             ..Default::default()
         });
 
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform_buffer = device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("horizon-lighting-2d-uniforms"),
             size: std::mem::size_of::<GpuUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let lights_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let lights_buffer = device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("horizon-lighting-2d-lights"),
             size: (std::mem::size_of::<GpuLight>() * Self::MAX_LIGHTS) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::STORAGE | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let tile_header_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let tile_header_buffer = device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("horizon-lighting-2d-tiles"),
             size: (std::mem::size_of::<GpuTileHeader>() * Self::MAX_TILES) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::STORAGE | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let tile_index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let tile_index_buffer = device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("horizon-lighting-2d-tile-indices"),
             size: (std::mem::size_of::<u32>() * Self::MAX_TILES * Self::MAX_INDICES_PER_TILE)
                 as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::STORAGE | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let emissive_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let emissive_buffer = device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("horizon-lighting-2d-emissive"),
             size: std::mem::size_of::<GpuEmissiveBlock>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
@@ -2392,7 +2392,7 @@ impl RendererLight2D {
     /// Compiles the shaders of the path traced light now, rather than when the first frame of it
     /// is drawn. Direct3D takes seconds for them, so do this on another thread before a game
     /// switches to it.
-    pub fn warm_up_path_tracing(&self, device: &wgpu::Device) {
+    pub fn warm_up_path_tracing(&self, device: &horizon_gpu::Device) {
         self.gi
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2473,7 +2473,7 @@ impl RendererLight2D {
         cells.quiet_frames = 0;
     }
 
-    pub fn new_for_target(device: &wgpu::Device) -> Self {
+    pub fn new_for_target(device: &horizon_gpu::Device) -> Self {
         Self::new(device, horizon_graphics::RenderTarget::FORMAT)
     }
 
@@ -2503,10 +2503,10 @@ impl RendererLight2D {
     /// `viewport` is world-space rect mapped to the full texture (`min_x, min_y, width, height`).
     pub fn render(
         &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        scene_view: &wgpu::TextureView,
-        output_view: &wgpu::TextureView,
+        device: &horizon_gpu::Device,
+        queue: &horizon_gpu::Queue,
+        scene_view: &horizon_gpu::TextureView,
+        output_view: &horizon_gpu::TextureView,
         lighting: &Lighting2D,
         viewport: Rect,
     ) {
@@ -2525,10 +2525,10 @@ impl RendererLight2D {
 
     pub fn render_with_size(
         &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        scene_view: &wgpu::TextureView,
-        output_view: &wgpu::TextureView,
+        device: &horizon_gpu::Device,
+        queue: &horizon_gpu::Queue,
+        scene_view: &horizon_gpu::TextureView,
+        output_view: &horizon_gpu::TextureView,
         lighting: &Lighting2D,
         viewport: Rect,
         pixel_width: u32,
@@ -2551,17 +2551,17 @@ impl RendererLight2D {
     }
     pub fn render_with_surface(
         &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        scene_view: &wgpu::TextureView,
-        output_view: &wgpu::TextureView,
+        device: &horizon_gpu::Device,
+        queue: &horizon_gpu::Queue,
+        scene_view: &horizon_gpu::TextureView,
+        output_view: &horizon_gpu::TextureView,
         lighting: &Lighting2D,
         viewport: Rect,
         pixel_width: u32,
         pixel_height: u32,
         use_tiles: bool,
-        surface: Option<&wgpu::TextureView>,
-        geometry: Option<&wgpu::TextureView>,
+        surface: Option<&horizon_gpu::TextureView>,
+        geometry: Option<&horizon_gpu::TextureView>,
     ) {
         self.render_with_material(
             device,
@@ -2587,18 +2587,18 @@ impl RendererLight2D {
     /// shiny and the receiver is told from the occlusion field.
     pub fn render_with_material(
         &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        scene_view: &wgpu::TextureView,
-        output_view: &wgpu::TextureView,
+        device: &horizon_gpu::Device,
+        queue: &horizon_gpu::Queue,
+        scene_view: &horizon_gpu::TextureView,
+        output_view: &horizon_gpu::TextureView,
         lighting: &Lighting2D,
         viewport: Rect,
         pixel_width: u32,
         pixel_height: u32,
         use_tiles: bool,
-        surface: Option<&wgpu::TextureView>,
-        geometry: Option<&wgpu::TextureView>,
-        material: Option<&wgpu::TextureView>,
+        surface: Option<&horizon_gpu::TextureView>,
+        geometry: Option<&horizon_gpu::TextureView>,
+        material: Option<&horizon_gpu::TextureView>,
     ) {
         self.render_surfaces(
             device,
@@ -2623,10 +2623,10 @@ impl RendererLight2D {
     /// first when [`Lighting2D::mode`] says so.
     pub fn render_surfaces(
         &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        scene_view: &wgpu::TextureView,
-        output_view: &wgpu::TextureView,
+        device: &horizon_gpu::Device,
+        queue: &horizon_gpu::Queue,
+        scene_view: &horizon_gpu::TextureView,
+        output_view: &horizon_gpu::TextureView,
         lighting: &Lighting2D,
         viewport: Rect,
         pixel_width: u32,
@@ -2844,22 +2844,22 @@ impl RendererLight2D {
         }
         let needs_new_occ = occ_gpu.as_ref().is_none_or(|c| c.size != [occ_w, occ_h]);
         if needs_new_occ {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
+            let texture = device.create_texture(&horizon_gpu::TextureDescriptor {
                 label: Some("horizon-lighting-2d-occlusion"),
-                size: wgpu::Extent3d {
+                size: horizon_gpu::Extent3d {
                     width: occ_w,
                     height: occ_h,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba16Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                dimension: horizon_gpu::TextureDimension::D2,
+                format: horizon_gpu::TextureFormat::Rgba16Float,
+                usage: horizon_gpu::TextureUsages::TEXTURE_BINDING | horizon_gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let view = texture.create_view(&horizon_gpu::TextureViewDescriptor::default());
             *occ_gpu = Some(CachedOcclusion {
                 size: [occ_w, occ_h],
                 texture,
@@ -2868,19 +2868,19 @@ impl RendererLight2D {
         }
         let cached_occ = occ_gpu.as_ref().unwrap();
         queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
+            horizon_gpu::TexelCopyTextureInfo {
                 texture: &cached_occ.texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: horizon_gpu::Origin3d::ZERO,
+                aspect: horizon_gpu::TextureAspect::All,
             },
             occ_rgba,
-            wgpu::TexelCopyBufferLayout {
+            horizon_gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(8 * occ_w),
                 rows_per_image: Some(occ_h),
             },
-            wgpu::Extent3d {
+            horizon_gpu::Extent3d {
                 width: occ_w,
                 height: occ_h,
                 depth_or_array_layers: 1,
@@ -2919,7 +2919,7 @@ impl RendererLight2D {
                     "horizon-lighting-2d-sdf",
                     [occ_w, occ_h],
                     SDF_FORMAT,
-                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    horizon_gpu::TextureUsages::TEXTURE_BINDING | horizon_gpu::TextureUsages::COPY_DST,
                 );
                 *sdf_gpu = Some(CachedSdf {
                     size: [occ_w, occ_h],
@@ -2929,19 +2929,19 @@ impl RendererLight2D {
             }
             if let Some(field) = sdf_gpu.as_ref() {
                 queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
+                    horizon_gpu::TexelCopyTextureInfo {
                         texture: &field.texture,
                         mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
+                        origin: horizon_gpu::Origin3d::ZERO,
+                        aspect: horizon_gpu::TextureAspect::All,
                     },
                     sdf_bytes,
-                    wgpu::TexelCopyBufferLayout {
+                    horizon_gpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(4 * occ_w),
                         rows_per_image: Some(occ_h),
                     },
-                    wgpu::Extent3d {
+                    horizon_gpu::Extent3d {
                         width: occ_w,
                         height: occ_h,
                         depth_or_array_layers: 1,
@@ -2982,8 +2982,8 @@ impl RendererLight2D {
                     .as_ref()
                     .is_none_or(|t| t.capacity != capacity)
                 {
-                    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING;
+                    let usage = horizon_gpu::TextureUsages::RENDER_ATTACHMENT
+                        | horizon_gpu::TextureUsages::TEXTURE_BINDING;
                     let (light, light_view) = make_target_texture(
                         device,
                         "horizon-lighting-2d-cells-light",
@@ -3135,86 +3135,86 @@ impl RendererLight2D {
         // The same bindings twice: for the pass that works the cells out, which draws into the
         // cell textures and so cannot also read them, and for the lit pass that reads them.
         let no_cells = &self.dummy_cells.1;
-        let make_group = |cell_light: &wgpu::TextureView,
-                          cell_extra: &wgpu::TextureView,
-                          traced: Option<&wgpu::TextureView>| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let make_group = |cell_light: &horizon_gpu::TextureView,
+                          cell_extra: &horizon_gpu::TextureView,
+                          traced: Option<&horizon_gpu::TextureView>| {
+            device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("horizon-lighting-2d-bg"),
                 layout: &self.bind_group_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(scene_view),
+                        resource: horizon_gpu::BindingResource::TextureView(scene_view),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        resource: horizon_gpu::BindingResource::Sampler(&self.sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 2,
                         resource: self.uniform_buffer.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 3,
                         resource: self.lights_buffer.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 4,
                         resource: self.tile_header_buffer.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 5,
                         resource: self.tile_index_buffer.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 6,
-                        resource: wgpu::BindingResource::TextureView(occ_view),
+                        resource: horizon_gpu::BindingResource::TextureView(occ_view),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 7,
-                        resource: wgpu::BindingResource::Sampler(&self.occlusion_sampler),
+                        resource: horizon_gpu::BindingResource::Sampler(&self.occlusion_sampler),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 8,
                         resource: self.emissive_buffer.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 10,
-                        resource: wgpu::BindingResource::TextureView(
+                        resource: horizon_gpu::BindingResource::TextureView(
                             geometry.unwrap_or(scene_view),
                         ),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 9,
-                        resource: wgpu::BindingResource::TextureView(surface.unwrap_or(scene_view)),
+                        resource: horizon_gpu::BindingResource::TextureView(surface.unwrap_or(scene_view)),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 11,
-                        resource: wgpu::BindingResource::TextureView(sdf_view),
+                        resource: horizon_gpu::BindingResource::TextureView(sdf_view),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 12,
-                        resource: wgpu::BindingResource::TextureView(cell_light),
+                        resource: horizon_gpu::BindingResource::TextureView(cell_light),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 13,
-                        resource: wgpu::BindingResource::TextureView(cell_extra),
+                        resource: horizon_gpu::BindingResource::TextureView(cell_extra),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 15,
-                        resource: wgpu::BindingResource::TextureView(traced.unwrap_or(no_cells)),
+                        resource: horizon_gpu::BindingResource::TextureView(traced.unwrap_or(no_cells)),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 16,
-                        resource: wgpu::BindingResource::TextureView(pbr.unwrap_or(no_cells)),
+                        resource: horizon_gpu::BindingResource::TextureView(pbr.unwrap_or(no_cells)),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 17,
-                        resource: wgpu::BindingResource::TextureView(emissive.unwrap_or(no_cells)),
+                        resource: horizon_gpu::BindingResource::TextureView(emissive.unwrap_or(no_cells)),
                     },
-                    wgpu::BindGroupEntry {
+                    horizon_gpu::BindGroupEntry {
                         binding: 14,
-                        resource: wgpu::BindingResource::TextureView(
+                        resource: horizon_gpu::BindingResource::TextureView(
                             material.unwrap_or(scene_view),
                         ),
                     },
@@ -3225,7 +3225,7 @@ impl RendererLight2D {
             Some(t) if cells_ready => (&t.light_view, &t.extra_view),
             _ => (no_cells, no_cells),
         };
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&horizon_gpu::CommandEncoderDescriptor {
             label: Some("horizon-lighting-2d-encoder"),
         });
         let mut gi = self
@@ -3254,17 +3254,17 @@ impl RendererLight2D {
         if let (true, Some(textures)) = (cells_ready, cell_textures.as_ref()) {
             let cells_group = make_group(no_cells, no_cells, None);
             let attachment = |view| {
-                Some(wgpu::RenderPassColorAttachment {
+                Some(horizon_gpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: horizon_gpu::Operations {
+                        load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT),
+                        store: horizon_gpu::StoreOp::Store,
                     },
                 })
             };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("horizon-lighting-2d-cells-pass"),
                 color_attachments: &[
                     attachment(&textures.light_view),
@@ -3290,15 +3290,15 @@ impl RendererLight2D {
             pass.draw(0..3, 0..1);
         }
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("horizon-lighting-2d-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: output_view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
+                    ops: horizon_gpu::Operations {
+                        load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::BLACK),
+                        store: horizon_gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,

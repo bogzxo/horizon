@@ -3,7 +3,7 @@
 //!
 //! C# sources: `WindowsBackdropTests`, `Win32ChromeTests` (border colour) and `MaximisedBoundsTests`
 //! (corner preference). The controller cases at the end have no C# test: they run the whole plan the
-//! way the host does, with a `wgpu::SurfaceCapabilities` in place of what a surface reports.
+//! way the host does, with a `horizon_gpu::SurfaceCapabilities` in place of what a surface reports.
 //!
 //! `BackdropController::new` reads `HORIZON_WIN_BACKDROP`, `HORIZON_WIN_BACKDROP_TRANSPARENCY` and
 //! `HORIZON_WIN_BACKDROP_FOCUS` as the C# class does, and these tests set none of them: run them with
@@ -16,7 +16,7 @@ use horizon::desktop::{
     resolve_policy, resolve_wants_alpha,
 };
 use horizon::prelude::Color;
-use wgpu::{CompositeAlphaMode, PresentMode, SurfaceCapabilities, TextureFormat};
+use horizon_gpu::{CompositeAlphaMode, PresentMode, SurfaceCapabilities, TextureFormat};
 
 // ---------------------------------------------------------------------------------------------------
 // Parsing and the request (WindowsBackdropTests)

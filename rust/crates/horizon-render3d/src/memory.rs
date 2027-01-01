@@ -53,7 +53,7 @@ pub struct MemoryOwner {
 
 impl CardMemory {
     /// `None` on a device that doesn't tell, such as a browser's. Asks for every allocation, so not for every frame.
-    pub fn of(device: &wgpu::Device) -> Option<Self> {
+    pub fn of(device: &horizon_gpu::Device) -> Option<Self> {
         let report = device.generate_allocator_report()?;
         let parts = report.allocations.iter().map(|part| (part.name.as_str(), part.size));
         Some(Self::new(report.total_reserved_bytes, parts))

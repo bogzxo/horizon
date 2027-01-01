@@ -24,7 +24,7 @@ const PIXELS: u32 = 48;
 #[derive(Default)]
 pub struct InView {
     /// A bit for each probe on the GPU, and their copy, for the field of this generation.
-    bits: Option<(u64, wgpu::Buffer, Late)>,
+    bits: Option<(u64, horizon_gpu::Buffer, Late)>,
     /// The views of this frame make marks.
     asks: bool,
     /// Frames since they last did.
@@ -80,11 +80,11 @@ impl InView {
     }
 
     /// Marks the probes of a view, on top of those of the other views of this frame.
-    pub fn record(&mut self, ctx: &mut FrameContext<'_>, stage: &Stage, volumes: wgpu::BindingResource<'_>) {
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>, stage: &Stage, volumes: horizon_gpu::BindingResource<'_>) {
         let Some((_, bits, copy)) = self.bits.as_ref().filter(|_| self.asks) else { return };
         let entries = [
             (0, ctx.targets.uniform.as_entire_binding()),
-            (1, wgpu::BindingResource::TextureView(&ctx.targets.depth.view)),
+            (1, horizon_gpu::BindingResource::TextureView(&ctx.targets.depth.view)),
             (2, volumes),
             (3, bits.as_entire_binding()),
         ];

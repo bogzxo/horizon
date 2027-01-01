@@ -13,7 +13,7 @@ horizon-nature.workspace = true
 horizon-surface.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
-wgpu.workspace = true
+horizon-gpu.workspace = true
 half = "2.7"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 thiserror = "2"

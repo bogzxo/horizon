@@ -32,7 +32,7 @@ fn daylight(elevation: f32) -> GpuEnvironment {
 /// Needs no card, so a mistake in the bolt shows wherever the tests run.
 #[test]
 fn the_sky_with_a_bolt_is_a_valid_shader() {
-    use wgpu::naga::{front::wgsl, valid};
+    use horizon_gpu::naga::{front::wgsl, valid};
     let source = DRAW.source();
     let module = wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
     let mut validator = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all());

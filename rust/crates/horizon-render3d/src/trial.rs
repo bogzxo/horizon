@@ -1086,7 +1086,7 @@ pub static COUNTED: Switch = Switch::new(
 
 /// A module of one of our own shaders whose loops are known to end, see `own_shader`. The counters cost 28 % of the raster in
 /// a forest on DX12. What they cost in the passes that come here is still to be measured, with [`COUNTED`].
-pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescriptor<'_>) -> wgpu::ShaderModule {
+pub(crate) fn our_module(device: &horizon_gpu::Device, shader: horizon_gpu::ShaderModuleDescriptor<'_>) -> horizon_gpu::ShaderModule {
     match COUNTED.get() > 0.0 {
         true => device.create_shader_module(shader),
         false => horizon_graphics::own_shader(device, shader),
@@ -1833,8 +1833,8 @@ struct Files {
 }
 
 /// Tells which backend draws, before the first shader is made and before [`look`] reads what is tried. A program has only one.
-pub(crate) fn begins_on(backend: wgpu::Backend) {
-    if backend == wgpu::Backend::Dx12 && !ON_DX12.swap(true, Relaxed) {
+pub(crate) fn begins_on(backend: horizon_gpu::Backend) {
+    if backend == horizon_gpu::Backend::Dx12 && !ON_DX12.swap(true, Relaxed) {
         let given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
         let now = numbers();
         ALL.iter().zip(moved_to_dx12(&now, &given)).for_each(|(switch, value)| switch.set(value));
@@ -2075,7 +2075,7 @@ pub(crate) fn try_shader(text: &str) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn check(source: &str) -> Result<(), String> {
-    use wgpu::naga::{front::wgsl, valid};
+    use horizon_gpu::naga::{front::wgsl, valid};
     let module = wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
     let mut validator = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all());
     validator.validate(&module).map(drop).map_err(|e| e.emit_to_string(source))

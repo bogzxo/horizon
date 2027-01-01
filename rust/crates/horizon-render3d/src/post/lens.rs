@@ -1,7 +1,7 @@
 //! Depth of field and motion blur, see focus.wgsl and blur.wgsl. A view without them has none of their images, and as long as no
 //! view has them, their pipelines aren't made either.
 
-use wgpu::{BindGroup, BindingResource, TextureUsages, TextureView};
+use horizon_gpu::{BindGroup, BindingResource, TextureUsages, TextureView};
 
 use super::passes::*;
 use super::{BLURRED, FOCUSED, HDR, Post, Stage, View};
@@ -93,7 +93,7 @@ impl LensView {
             self.focus = None;
         } else if self.focus.is_none() {
             let whole = Target::new(gpu, "depth of field, half", half, LEVELS, HDR_FORMAT, TextureUsages::STORAGE_BINDING);
-            let level = |base_mip_level| wgpu::TextureViewDescriptor {
+            let level = |base_mip_level| horizon_gpu::TextureViewDescriptor {
                 base_mip_level,
                 mip_level_count: Some(1),
                 ..Default::default()

@@ -100,7 +100,7 @@ const ALL: Card = Card {
     caps: Caps3D { mesh_shaders: true, int64_buffer: true, int64_texture: true, ..NO_CAPS },
     texture_atomics: true,
     vendor: NVIDIA,
-    backend: wgpu::Backend::Vulkan,
+    backend: horizon_gpu::Backend::Vulkan,
     most_pixels: 1 << 24,
     longest: 8_192,
 };
@@ -134,12 +134,12 @@ fn each_card_gets_what_it_does_best() {
     assert_eq!(choose(&Card { caps: no_buffer, texture_atomics: false, ..ALL }), (VertexPulling, Off, 0.0));
     // Nothing takes the small clusters away, with which mesh shaders are slower on Vulkan and faster on DX12.
     assert_eq!(choose(&Card { caps: only_mesh, ..ALL }), (VertexPulling, Off, 0.0));
-    assert_eq!(choose(&Card { caps: only_mesh, backend: wgpu::Backend::Dx12, ..ALL }), (MeshShaders, Off, 0.0));
+    assert_eq!(choose(&Card { caps: only_mesh, backend: horizon_gpu::Backend::Dx12, ..ALL }), (MeshShaders, Off, 0.0));
     assert_eq!(choose(&Card { caps: NO_CAPS, ..ALL }), (VertexPulling, Off, 0.0));
     // A card nobody has measured.
     let amd = Card { vendor: 0x1002, ..ALL };
     assert_eq!(choose(&amd), (MeshShaders, S64, 16.0));
-    assert_eq!(choose(&Card { caps: only_mesh, backend: wgpu::Backend::Dx12, ..amd }), (VertexPulling, Off, 0.0));
+    assert_eq!(choose(&Card { caps: only_mesh, backend: horizon_gpu::Backend::Dx12, ..amd }), (VertexPulling, Off, 0.0));
 }
 
 #[test]
@@ -350,13 +350,13 @@ struct Loaded {
     instance_materials: Vec<u32>,
     resources: crate::resources::SceneResources,
     /// The software dispatch of each pass, which `cs_make_args` would put into the arguments before it.
-    dispatches: wgpu::Buffer,
+    dispatches: horizon_gpu::Buffer,
 }
 
 /// What S64T needs of a device. `Caps3D` leaves out the last of the three.
-const TEXTURE_ATOMICS: wgpu::Features = wgpu::Features::SHADER_INT64
-    .union(wgpu::Features::TEXTURE_INT64_ATOMIC)
-    .union(wgpu::Features::TEXTURE_ATOMIC);
+const TEXTURE_ATOMICS: horizon_gpu::Features = horizon_gpu::Features::SHADER_INT64
+    .union(horizon_gpu::Features::TEXTURE_INT64_ATOMIC)
+    .union(horizon_gpu::Features::TEXTURE_ATOMIC);
 
 impl Bench {
     /// Runs a test on both backends. Where the renderer's device can't do S64T and the adapter can, it runs
@@ -377,16 +377,16 @@ impl Bench {
             return None;
         }
         let instance = if rig.name == "DX12" { GraphicsDevice::instance_3d() } else {
-            GraphicsDevice::instance_3d_on(if rig.name == "Metal" { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN })
+            GraphicsDevice::instance_3d_on(if rig.name == "Metal" { horizon_gpu::Backends::METAL } else { horizon_gpu::Backends::VULKAN })
         };
         let mut device = pollster::block_on(GraphicsDevice::request(&instance, None)).unwrap();
-        let limits = wgpu::Limits {
+        let limits = horizon_gpu::Limits {
             max_storage_buffer_binding_size: old.device.limits().max_storage_buffer_binding_size,
             max_buffer_size: old.device.limits().max_buffer_size,
             ..device.device.limits()
         };
-        let timestamps = old.device.features() & wgpu::Features::TIMESTAMP_QUERY;
-        (device.device, device.queue) = pollster::block_on(device.adapter.request_device(&wgpu::DeviceDescriptor {
+        let timestamps = old.device.features() & horizon_gpu::Features::TIMESTAMP_QUERY;
+        (device.device, device.queue) = pollster::block_on(device.adapter.request_device(&horizon_gpu::DeviceDescriptor {
             required_features: TEXTURE_ATOMICS | timestamps,
             required_limits: limits,
             ..Default::default()
@@ -419,7 +419,7 @@ impl Bench {
     fn load(&mut self, lists: &Lists, hardware: HardwareRaster) -> Loaded {
         let mut resources = self.rig.load(&lists.scene).resources;
         let gpu = &self.rig.gpu;
-        let write = |buffer: &wgpu::Buffer, at: u64, bytes: &[u8]| gpu.queue.write_buffer(buffer, at, bytes);
+        let write = |buffer: &horizon_gpu::Buffer, at: u64, bytes: &[u8]| gpu.queue.write_buffer(buffer, at, bytes);
         if self.compact.is_some() {
             let words = BRICK_RECORDS + 17 * VISIBLE_CAP + 4;
             resources.raster_list = storage_buffer(gpu, "compact test list", u64::from(words) * 4);
@@ -446,8 +446,8 @@ impl Bench {
         views: &[View3D],
         hardware: HardwareRaster,
         software: SoftwareRaster,
-        mut around: impl FnMut(&mut wgpu::CommandEncoder),
-    ) -> wgpu::CommandEncoder {
+        mut around: impl FnMut(&mut horizon_gpu::CommandEncoder),
+    ) -> horizon_gpu::CommandEncoder {
         for (index, view) in views.iter().enumerate() {
             if self.targets.get(index).is_none_or(|t| t.size != view.extent) {
                 self.generations += 1 << 32;

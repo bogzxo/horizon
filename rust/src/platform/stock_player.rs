@@ -31,7 +31,7 @@ enum EventLoopMessage {
 
 /// What a presenter is made of. AppKit wants a surface created on the event loop's thread, so that
 /// thread makes these and the render thread makes its device from them.
-type Display = (wgpu::Instance, wgpu::Surface<'static>);
+type Display = (horizon_gpu::Instance, horizon_gpu::Surface<'static>);
 
 fn display(window: &Arc<Window>) -> Result<Display, RunError> {
     let instance = Presenter::device_instance();

@@ -156,7 +156,7 @@ fn points(project: &Path, model: &AssetPath, clip: &str, time: f32, file: &Path)
 impl Stage {
     fn new(project: &str, model: &AssetPath, options: &Options) -> Outcome<Self> {
         let instance =
-            if options.vulkan { GraphicsDevice::instance_3d_on(wgpu::Backends::VULKAN) } else { GraphicsDevice::instance_3d() };
+            if options.vulkan { GraphicsDevice::instance_3d_on(horizon_gpu::Backends::VULKAN) } else { GraphicsDevice::instance_3d() };
         let (device, caps) = pollster::block_on(GraphicsDevice::request_3d(&instance, None))?;
         let info = device.adapter.get_info();
         println!("{} on {:?}, {caps:?}", info.name, info.backend);
@@ -215,7 +215,7 @@ impl Stage {
         let mut encoder = self.device.encoder("picture");
         self.renderer.draw(&mut encoder, &frame);
         self.device.submit(encoder);
-        self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
+        self.device.device.poll(horizon_gpu::PollType::wait_indefinitely())?;
         Ok(())
     }
 
@@ -296,18 +296,18 @@ impl Stage {
     fn save(&mut self, path: &Path) -> Outcome<()> {
         let layer = self.renderer.layers().get(GpuLayer::default()).ok_or("nothing was drawn")?.texture().clone();
         let [width, height] = self.size;
-        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let staging = self.device.device.create_buffer(&wgpu::BufferDescriptor {
+        let row = (width * 4).next_multiple_of(horizon_gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let staging = self.device.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("picture"),
             size: u64::from(row * height),
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::COPY_SRC | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let mut encoder = self.device.encoder("read back");
-        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+        let layout = horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
         encoder.copy_texture_to_buffer(
             layer.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer: &staging, layout },
+            horizon_gpu::TexelCopyBufferInfo { buffer: &staging, layout },
             layer.size(),
         );
         self.device.submit(encoder);

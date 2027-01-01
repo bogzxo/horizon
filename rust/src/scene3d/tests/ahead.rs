@@ -227,7 +227,7 @@ fn break_it(device: &GraphicsDevice, cooked: &mut Cooked, disk: Disk, ahead: Opt
         let mut encoder = device.encoder("a wall that breaks");
         renderer.draw(&mut encoder, &frame);
         device.submit(encoder);
-        device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
         if ready_at.is_none() && !renderer.render().ready().is_empty() {
             ready_at = Some(at);
         }
@@ -289,20 +289,20 @@ fn break_it(device: &GraphicsDevice, cooked: &mut Cooked, disk: Disk, ahead: Opt
 fn picture(device: &GraphicsDevice, renderer: &SceneRenderer3D) -> Picture {
     let [width, height] = SIZE;
     let layer = renderer.layers().get(GpuLayer::default()).unwrap().texture().clone();
-    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None };
-    let staging = device.device.create_buffer(&wgpu::BufferDescriptor {
+    let layout = horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None };
+    let staging = device.device.create_buffer(&horizon_gpu::BufferDescriptor {
         label: None,
         size: u64::from(width * height * 4),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: horizon_gpu::BufferUsages::COPY_DST | horizon_gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = device.encoder("read back");
-    encoder.copy_texture_to_buffer(layer.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &staging, layout }, layer.size());
+    encoder.copy_texture_to_buffer(layer.as_image_copy(), horizon_gpu::TexelCopyBufferInfo { buffer: &staging, layout }, layer.size());
     device.submit(encoder);
-    staging.slice(..).map_async(wgpu::MapMode::Read, |mapped| mapped.unwrap());
-    device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    staging.slice(..).map_async(horizon_gpu::MapMode::Read, |mapped| mapped.unwrap());
+    device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
     let pixels: Vec<u32> = bytemuck::pod_collect_to_vec(&staging.slice(..).get_mapped_range().unwrap());
-    assert_eq!(layer.format(), wgpu::TextureFormat::Rgb10a2Unorm);
+    assert_eq!(layer.format(), horizon_gpu::TextureFormat::Rgb10a2Unorm);
     pixels.iter().map(|pixel| [0, 10, 20].map(|at| (pixel >> at & 1023) as u16)).collect()
 }
 

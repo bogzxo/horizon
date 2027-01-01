@@ -1,0 +1,35 @@
+[package]
+name = "horizon-gpu"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Horizon graphics devices, resources, commands and presentation"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "webgpu", "wgsl"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu-types = "31.0.1"
+wgpu-naga-bridge = "31.0.1"
+naga = { version = "31.0.1", features = ["wgsl-in"] }
+raw-window-handle = { version = "0.6", features = ["std"] }
+thiserror = "2"
+smallvec = "1"
+parking_lot = "0.12"
+
+[target.'cfg(windows)'.dependencies]
+horizon-drivers = { path = "../../vendor/horizon-drivers", features = ["dx12", "vulkan"] }
+
+[target.'cfg(all(not(windows), not(target_arch = "wasm32"), not(target_vendor = "apple")))'.dependencies]
+horizon-drivers = { path = "../../vendor/horizon-drivers", features = ["vulkan"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+horizon-drivers = { path = "../../vendor/horizon-drivers", features = ["metal"] }
+
+[dev-dependencies]
+pollster = "1"
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"

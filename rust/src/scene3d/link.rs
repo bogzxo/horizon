@@ -575,7 +575,7 @@ impl Outstanding {
 /// counts it as private memory of the program too, so whoever looks for main memory has to take it off.
 /// `HORIZON_LOG_MEMORY=2` also lists what it is made of, on the card and in main memory.
 struct CardLog {
-    device: wgpu::Device,
+    device: horizon_gpu::Device,
     asked: Stopwatch,
     held: u64,
     lists: bool,
@@ -982,7 +982,7 @@ impl SceneRenderer3D {
 
     /// Records every view of the frame. Submit `encoder` before the canvas that shows the
     /// [`layers`](Self::layers) is drawn.
-    pub fn draw(&mut self, encoder: &mut wgpu::CommandEncoder, frame: &WorldFrame3D) {
+    pub fn draw(&mut self, encoder: &mut horizon_gpu::CommandEncoder, frame: &WorldFrame3D) {
         if let Some(card) = &mut self.card {
             card.frame(&frame.link, &self.render);
         }
@@ -1421,7 +1421,7 @@ mod tests {
             let mut encoder = device.encoder("still debug view");
             renderer.draw(&mut encoder, &frame);
             device.submit(encoder);
-            device.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) }).unwrap();
+            device.device.poll(horizon_gpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) }).unwrap();
             renderer.wants_frame()
         };
         let settle = |draw: &mut dyn FnMut(&mut SceneRenderer3D, &World) -> bool, renderer: &mut SceneRenderer3D, world: &World| {

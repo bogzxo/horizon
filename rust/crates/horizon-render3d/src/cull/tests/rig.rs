@@ -9,7 +9,7 @@ use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::rig::BodyZones;
 use horizon_nanite::page::is_root;
 use horizon_nanite::{MeshAsset, NaniteMesh, bvh_levels, gpu_mesh, rooms};
-use wgpu::ShaderStages;
+use horizon_gpu::ShaderStages;
 
 use super::super::Cull;
 use super::shapes::{detail_of, reference_cut};
@@ -33,18 +33,18 @@ pub struct Device {
 /// `dxcompiler.dll`. On macOS it is Metal alone. `HORIZON_GPU_TEST_ONLY` picks one of them by its name, and
 /// `HORIZON_RASTER_TEST_BACKEND`, which other tests know too, those of `Vulkan` or `DX12`. They have the limits of core
 /// WebGPU. `extra` features are taken where they exist.
-pub fn devices(extra: wgpu::Features) -> Vec<Device> {
+pub fn devices(extra: horizon_gpu::Features) -> Vec<Device> {
     assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
     let mut wanted = if cfg!(target_os = "macos") {
-        vec![("Metal", wgpu::Backends::METAL, wgpu::Dx12Compiler::Fxc)]
+        vec![("Metal", horizon_gpu::Backends::METAL, horizon_gpu::Dx12Compiler::Fxc)]
     } else {
         vec![
-            ("Vulkan", wgpu::Backends::VULKAN, wgpu::Dx12Compiler::Fxc),
-            ("DX12 with FXC", wgpu::Backends::DX12, wgpu::Dx12Compiler::Fxc),
+            ("Vulkan", horizon_gpu::Backends::VULKAN, horizon_gpu::Dx12Compiler::Fxc),
+            ("DX12 with FXC", horizon_gpu::Backends::DX12, horizon_gpu::Dx12Compiler::Fxc),
         ]
     };
     if let Ok(dxc_path) = std::env::var("HORIZON_DXC") {
-        wanted.push(("DX12 with DXC", wgpu::Backends::DX12, wgpu::Dx12Compiler::DynamicDxc { dxc_path }));
+        wanted.push(("DX12 with DXC", horizon_gpu::Backends::DX12, horizon_gpu::Dx12Compiler::DynamicDxc { dxc_path }));
     }
     if let Ok(backend) = std::env::var("HORIZON_RASTER_TEST_BACKEND") {
         wanted.retain(|(name, ..)| name.starts_with(&backend));
@@ -57,20 +57,20 @@ pub fn devices(extra: wgpu::Features) -> Vec<Device> {
     wanted
         .into_iter()
         .map(|(name, backends, compiler)| {
-            let mut description = wgpu::InstanceDescriptor::new_without_display_handle();
+            let mut description = horizon_gpu::InstanceDescriptor::new_without_display_handle();
             description.backends = backends;
             description.backend_options.dx12.shader_compiler = compiler;
-            let instance = wgpu::Instance::new(description);
-            let options = wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+            let instance = horizon_gpu::Instance::new(description);
+            let options = horizon_gpu::RequestAdapterOptions {
+                power_preference: horizon_gpu::PowerPreference::HighPerformance,
                 ..Default::default()
             };
             let adapter = pollster::block_on(instance.request_adapter(&options)).expect(name);
             let info = adapter.get_info();
-            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            let (device, queue) = pollster::block_on(adapter.request_device(&horizon_gpu::DeviceDescriptor {
                 label: Some(name),
                 required_features: adapter.features() & extra,
-                required_limits: wgpu::Limits::default(),
+                required_limits: horizon_gpu::Limits::default(),
                 ..Default::default()
             }))
             .expect(name);
@@ -82,18 +82,18 @@ pub fn devices(extra: wgpu::Features) -> Vec<Device> {
 
 /// Waits until the GPU has done everything it was given. One that hangs fails the test, which would otherwise wait
 /// for ever and keep others from the GPU.
-pub fn wait_for(device: &wgpu::Device) {
+pub fn wait_for(device: &horizon_gpu::Device) {
     let limit = std::time::Duration::from_secs(60);
-    let done = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(limit) });
+    let done = device.poll(horizon_gpu::PollType::Wait { submission_index: None, timeout: Some(limit) });
     done.unwrap_or_else(|e| panic!("the GPU has not done its work within {limit:?}: {e}"));
 }
 
 /// Something on the card that a test wants to see.
 pub enum Wanted<'a> {
     /// So many bytes, from the first number on.
-    Buffer(&'a wgpu::Buffer, u64, u64),
+    Buffer(&'a horizon_gpu::Buffer, u64, u64),
     /// One level, and the bytes of a texel.
-    Texture(&'a wgpu::Texture, u32, u32),
+    Texture(&'a horizon_gpu::Texture, u32, u32),
 }
 
 impl Gpu {
@@ -104,10 +104,10 @@ impl Gpu {
         let copies: Vec<_> = wanted.iter().map(|wanted| self.copy(&mut encoder, wanted)).collect();
         self.queue.submit([encoder.finish()]);
         for (staging, ..) in &copies {
-            staging.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            staging.slice(..).map_async(horizon_gpu::MapMode::Read, |r| r.unwrap());
         }
         wait_for(&self.device);
-        let bytes = |(staging, row, padded): (wgpu::Buffer, usize, usize)| {
+        let bytes = |(staging, row, padded): (horizon_gpu::Buffer, usize, usize)| {
             let view = staging.slice(..).get_mapped_range().unwrap();
             // Row by row, as the tests aren't optimised and an image has millions of bytes.
             let mut bytes = Vec::with_capacity(view.len() / padded * row);
@@ -118,12 +118,12 @@ impl Gpu {
     }
 
     /// A copy the CPU can read, the bytes of its rows, and those with their padding.
-    fn copy(&self, encoder: &mut wgpu::CommandEncoder, wanted: &Wanted) -> (wgpu::Buffer, usize, usize) {
+    fn copy(&self, encoder: &mut horizon_gpu::CommandEncoder, wanted: &Wanted) -> (horizon_gpu::Buffer, usize, usize) {
         let staging = |bytes: u64| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("read back"),
                 size: bytes,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                usage: horizon_gpu::BufferUsages::MAP_READ | horizon_gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
         };
@@ -138,16 +138,16 @@ impl Gpu {
                 let row = (width * texel).next_multiple_of(256);
                 let staging = staging(u64::from(row * height));
                 encoder.copy_texture_to_buffer(
-                    wgpu::TexelCopyTextureInfo { mip_level: mip, ..texture.as_image_copy() },
-                    wgpu::TexelCopyBufferInfo {
+                    horizon_gpu::TexelCopyTextureInfo { mip_level: mip, ..texture.as_image_copy() },
+                    horizon_gpu::TexelCopyBufferInfo {
                         buffer: &staging,
-                        layout: wgpu::TexelCopyBufferLayout {
+                        layout: horizon_gpu::TexelCopyBufferLayout {
                             offset: 0,
                             bytes_per_row: Some(row),
                             rows_per_image: None,
                         },
                     },
-                    wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    horizon_gpu::Extent3d { width, height, depth_or_array_layers: 1 },
                 );
                 (staging, (width * texel) as usize, row as usize)
             }
@@ -155,7 +155,7 @@ impl Gpu {
     }
 
     /// `count` elements of a buffer, from element `first` on.
-    pub fn read<T: Pod>(&self, buffer: &wgpu::Buffer, first: u64, count: u64) -> Vec<T> {
+    pub fn read<T: Pod>(&self, buffer: &horizon_gpu::Buffer, first: u64, count: u64) -> Vec<T> {
         if count == 0 {
             return vec![];
         }
@@ -164,7 +164,7 @@ impl Gpu {
     }
 
     /// One level of a texture.
-    pub fn read_texture<T: Pod>(&self, texture: &wgpu::Texture, mip: u32) -> Vec<T> {
+    pub fn read_texture<T: Pod>(&self, texture: &horizon_gpu::Texture, mip: u32) -> Vec<T> {
         bytemuck::pod_collect_to_vec(&self.read_all(&[Wanted::Texture(texture, mip, size_of::<T>() as u32)])[0])
     }
 }
@@ -184,40 +184,40 @@ const RASTER: PassDesc = PassDesc {
 
 struct Raster {
     /// Opaque and masked.
-    pipelines: [wgpu::RenderPipeline; 2],
-    layouts: Vec<wgpu::BindGroupLayout>,
+    pipelines: [horizon_gpu::RenderPipeline; 2],
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
     /// Bin and pass of the four draws.
-    draws: wgpu::Buffer,
+    draws: horizon_gpu::Buffer,
 }
 
 impl Raster {
     fn new(gpu: &Gpu) -> Self {
         let layouts = RASTER.bind_group_layouts(&gpu.device);
         let layout = RASTER.pipeline_layout(&gpu.device, &layouts);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("test raster"),
-            source: wgpu::ShaderSource::Wgsl(compose(RASTER.shader).into()),
+            source: horizon_gpu::ShaderSource::Wgsl(compose(RASTER.shader).into()),
         });
-        let pipelines = [Some(wgpu::Face::Back), None].map(|cull_mode| {
-            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipelines = [Some(horizon_gpu::Face::Back), None].map(|cull_mode| {
+            gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some("test raster"),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState {
+                vertex: horizon_gpu::VertexState {
                     module: &module,
                     entry_point: Some("vs"),
                     compilation_options: Default::default(),
                     buffers: &[],
                 },
-                primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
+                primitive: horizon_gpu::PrimitiveState { cull_mode, ..Default::default() },
+                depth_stencil: Some(horizon_gpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    depth_compare: Some(horizon_gpu::CompareFunction::Greater),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(horizon_gpu::FragmentState {
                     module: &module,
                     entry_point: Some("fs"),
                     compilation_options: Default::default(),
@@ -234,37 +234,37 @@ impl Raster {
         Self { pipelines, layouts, draws }
     }
 
-    fn groups(&self, gpu: &Gpu, scene: &SceneResources, targets: &ViewResources, lists: [&wgpu::Buffer; 3]) -> [wgpu::BindGroup; 2] {
-        let draw = wgpu::BufferBinding { buffer: &self.draws, offset: 0, size: wgpu::BufferSize::new(16) };
-        let view = [targets.uniform.as_entire_binding(), wgpu::BindingResource::Buffer(draw)];
+    fn groups(&self, gpu: &Gpu, scene: &SceneResources, targets: &ViewResources, lists: [&horizon_gpu::Buffer; 3]) -> [horizon_gpu::BindGroup; 2] {
+        let draw = horizon_gpu::BufferBinding { buffer: &self.draws, offset: 0, size: horizon_gpu::BufferSize::new(16) };
+        let view = [targets.uniform.as_entire_binding(), horizon_gpu::BindingResource::Buffer(draw)];
         let [visible, list, counters] = lists;
         let buffers = [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, visible, list, counters];
-        let group = |layout, resources: Vec<wgpu::BindingResource<'_>>| {
+        let group = |layout, resources: Vec<horizon_gpu::BindingResource<'_>>| {
             let entries: Vec<_> = (0..)
                 .zip(resources)
-                .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+                .map(|(binding, resource)| horizon_gpu::BindGroupEntry { binding, resource })
                 .collect();
-            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
+            gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: None, layout, entries: &entries })
         };
         let buffers = buffers.iter().map(|b| b.as_entire_binding()).collect();
         [group(&self.layouts[0], view.into()), group(&self.layouts[1], buffers)]
     }
 }
 
-fn render_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, targets: &ViewResources, clear: bool) -> wgpu::RenderPass<'e> {
-    let color = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
-    let depth = if clear { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load };
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+fn render_pass<'e>(encoder: &'e mut horizon_gpu::CommandEncoder, targets: &ViewResources, clear: bool) -> horizon_gpu::RenderPass<'e> {
+    let color = if clear { horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT) } else { horizon_gpu::LoadOp::Load };
+    let depth = if clear { horizon_gpu::LoadOp::Clear(0.0) } else { horizon_gpu::LoadOp::Load };
+    encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
         label: Some("test raster"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
             view: &targets.visibility.view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations { load: color, store: wgpu::StoreOp::Store },
+            ops: horizon_gpu::Operations { load: color, store: horizon_gpu::StoreOp::Store },
         })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+        depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
             view: &targets.depth.view,
-            depth_ops: Some(wgpu::Operations { load: depth, store: wgpu::StoreOp::Store }),
+            depth_ops: Some(horizon_gpu::Operations { load: depth, store: horizon_gpu::StoreOp::Store }),
             stencil_ops: None,
         }),
         ..Default::default()
@@ -322,7 +322,7 @@ pub struct Rig {
     seen: Option<(usize, Vec<u32>, Image)>,
     views: HashMap<usize, Kept>,
     reference: Option<ViewResources>,
-    reference_lists: [wgpu::Buffer; 3],
+    reference_lists: [horizon_gpu::Buffer; 3],
     generations: u64,
     pub frame: u32,
     levels: u32,
@@ -335,7 +335,7 @@ pub struct Rig {
     /// Changes the uniform after `gpu_view` has made it.
     pub adjust: Option<fn(&mut GpuView)>,
     /// With timestamps: one before the first step and one after each.
-    pub times: Option<wgpu::QuerySet>,
+    pub times: Option<horizon_gpu::QuerySet>,
 }
 
 /// Depth bits and ids.

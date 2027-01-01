@@ -67,8 +67,8 @@ impl Lately {
 
 /// Four marks in a frame, around its faces and around everything that comes after them.
 struct Marks {
-    queries: wgpu::QuerySet,
-    times: wgpu::Buffer,
+    queries: horizon_gpu::QuerySet,
+    times: horizon_gpu::Buffer,
     /// With the number of faces.
     copies: Vec<(Late, u32)>,
     recording: Option<usize>,
@@ -79,15 +79,15 @@ impl Marks {
     const BYTES: u64 = Self::COUNT as u64 * 8;
 
     fn new(gpu: &Gpu) -> Self {
-        let queries = gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+        let queries = gpu.device.create_query_set(&horizon_gpu::QuerySetDescriptor {
             label: Some("pace of the probes"),
-            ty: wgpu::QueryType::Timestamp,
+            ty: horizon_gpu::QueryType::Timestamp,
             count: Self::COUNT,
         });
-        let times = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let times = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("pace of the probes"),
-            size: Self::BYTES.next_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT),
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            size: Self::BYTES.next_multiple_of(horizon_gpu::QUERY_RESOLVE_BUFFER_ALIGNMENT),
+            usage: horizon_gpu::BufferUsages::QUERY_RESOLVE | horizon_gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         Self { queries, times, copies: vec![], recording: None }
@@ -159,7 +159,7 @@ impl Pace {
     }
 
     /// The probes have their turn. Gives back what the marks around their faces go into.
-    pub fn begin(&mut self, gpu: &Gpu) -> Option<wgpu::QuerySet> {
+    pub fn begin(&mut self, gpu: &Gpu) -> Option<horizon_gpu::QuerySet> {
         if !self.is_on() {
             self.marks = None;
             return None;
@@ -202,13 +202,13 @@ impl Pace {
     }
 
     /// Everything but the faces is recorded into `encoder` from here on.
-    pub fn frame_begins(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub fn frame_begins(&self, encoder: &mut horizon_gpu::CommandEncoder) {
         if let Some(marks) = self.marks.as_ref().filter(|marks| marks.recording.is_some()) {
             mark(encoder, &marks.queries, 2);
         }
     }
 
-    pub fn frame_ends(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    pub fn frame_ends(&mut self, encoder: &mut horizon_gpu::CommandEncoder) {
         let Some(marks) = &mut self.marks else { return };
         let Some(at) = marks.recording.take() else { return };
         mark(encoder, &marks.queries, 3);

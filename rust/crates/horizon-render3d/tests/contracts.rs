@@ -9,8 +9,8 @@ use horizon_render3d::frame::pass_table;
 use horizon_render3d::nanite::gpu::{self, *};
 use horizon_render3d::pass::PassDesc;
 use horizon_render3d::shaders;
-use wgpu::naga::{self, AddressSpace, ShaderStage, TypeInner};
-use wgpu::{BindingType, BufferBindingType, ShaderStages};
+use horizon_gpu::naga::{self, AddressSpace, ShaderStage, TypeInner};
+use horizon_gpu::{BindingType, BufferBindingType, ShaderStages};
 
 fn parse(name: &str, source: &str) -> naga::Module {
     naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)))
@@ -157,7 +157,7 @@ const STAGES: [ShaderStages; 5] =
 
 #[test]
 fn every_pass_fits_baseline_limits() {
-    let limits = wgpu::Limits::default();
+    let limits = horizon_gpu::Limits::default();
     assert_eq!((limits.max_storage_buffers_per_shader_stage, limits.max_bind_groups), (8, 4));
     let passes = pass_table();
     for pass in &passes {

@@ -68,7 +68,7 @@ pub struct Stage {
     /// Of each mesh, as the show and its file call it.
     names: Vec<String>,
     /// What the rasters of the last frame had to draw.
-    kept_list: Option<wgpu::Buffer>,
+    kept_list: Option<horizon_gpu::Buffer>,
     texture_bytes: usize,
 }
 
@@ -197,7 +197,7 @@ impl Stage {
     /// were here until 25 December 2026.
     pub fn new(vulkan: bool, project: &Path, show: &Show, anew: bool, before: bool) -> Outcome<Self> {
         let instance = if vulkan {
-            GraphicsDevice::instance_3d_on(wgpu::Backends::VULKAN)
+            GraphicsDevice::instance_3d_on(horizon_gpu::Backends::VULKAN)
         } else {
             GraphicsDevice::instance_3d()
         };
@@ -296,8 +296,8 @@ impl Stage {
 
         Ok(Self {
             name: match info.backend {
-                wgpu::Backend::Vulkan => "Vulkan",
-                wgpu::Backend::Metal => "Metal",
+                horizon_gpu::Backend::Vulkan => "Vulkan",
+                horizon_gpu::Backend::Metal => "Metal",
                 _ => "DX12",
             },
             lamps: show.lamps.iter().map(|lamp| (lamp.gpu(), lamp.shadows, lamp.light.clone())).collect(),
@@ -446,7 +446,7 @@ impl Stage {
         let closed = start.elapsed();
         self.device.queue.submit([commands]);
         let handed_over = start.elapsed();
-        self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
+        self.device.device.poll(horizon_gpu::PollType::wait_indefinitely())?;
         Ok([start.elapsed(), handed_over, closed, recorded].map(|time| time.as_secs_f64() * 1e3))
     }
 
@@ -459,11 +459,11 @@ impl Stage {
             let encoder = self.record();
             let this = self.device.queue.submit([encoder.finish()]);
             if let Some(before) = std::mem::replace(&mut before, this) {
-                self.device.device.poll(wgpu::PollType::Wait { submission_index: Some(before), timeout: None })?;
+                self.device.device.poll(horizon_gpu::PollType::Wait { submission_index: Some(before), timeout: None })?;
             }
             ends.push(Instant::now());
         }
-        self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
+        self.device.device.poll(horizon_gpu::PollType::wait_indefinitely())?;
         Ok(ends.windows(2).map(|pair| (pair[1] - pair[0]).as_secs_f64() * 1e3).collect())
     }
 
@@ -506,7 +506,7 @@ impl Stage {
         self.render.stats()
     }
 
-    fn record(&mut self) -> wgpu::CommandEncoder {
+    fn record(&mut self) -> horizon_gpu::CommandEncoder {
         self.frame += 1;
         self.still += 1;
         // Without the antialiasing the renderer has no jitter of its own, and with one the picture shows what the
@@ -547,7 +547,7 @@ impl Stage {
             let later = self.world.textures.split_off(TEXTURES_AT_ONCE);
             self.render.prepare(&self.world);
             self.device.queue.submit([]);
-            _ = self.device.device.poll(wgpu::PollType::wait_indefinitely());
+            _ = self.device.device.poll(horizon_gpu::PollType::wait_indefinitely());
             self.world.meshes.clear();
             self.world.textures = later;
         }
@@ -650,10 +650,10 @@ impl Stage {
     /// The next frame as the window shows it.
     pub fn shown(&mut self) -> Outcome<Vec<[u8; 4]>> {
         if self.kept_list.is_none() {
-            let kept = self.device.device.create_buffer(&wgpu::BufferDescriptor {
+            let kept = self.device.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("list of the rasters"),
                 size: self.scene()?.raster_list.size(),
-                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                usage: horizon_gpu::BufferUsages::COPY_SRC | horizon_gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             self.kept_list = Some(kept.clone());
@@ -852,29 +852,29 @@ impl Stage {
         )
     }
 
-    fn buffer<T: Pod>(&self, buffer: &wgpu::Buffer, from: u64, bytes: u64) -> Outcome<Vec<T>> {
+    fn buffer<T: Pod>(&self, buffer: &horizon_gpu::Buffer, from: u64, bytes: u64) -> Outcome<Vec<T>> {
         let bytes = pollster::block_on(self.device.read_buffer(buffer, from, bytes))?;
         Ok(bytemuck::pod_collect_to_vec(&bytes))
     }
 
     /// Submits, and gives the first level of a texture without the padding of its rows.
-    fn read<T: Pod>(&self, mut encoder: wgpu::CommandEncoder, texture: &wgpu::Texture) -> Outcome<Vec<T>> {
+    fn read<T: Pod>(&self, mut encoder: horizon_gpu::CommandEncoder, texture: &horizon_gpu::Texture) -> Outcome<Vec<T>> {
         let (width, height) = (texture.width(), texture.height());
         let used = width as usize * size_of::<T>();
-        let row = (used as u32).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let staging = self.device.device.create_buffer(&wgpu::BufferDescriptor {
+        let row = (used as u32).next_multiple_of(horizon_gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let staging = self.device.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("read back"),
             size: u64::from(row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::COPY_SRC | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
+            horizon_gpu::TexelCopyBufferInfo {
                 buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+                layout: horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
             },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            horizon_gpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         self.device.submit(encoder);
         let bytes: Vec<u8> = self.buffer(&staging, 0, staging.size())?;

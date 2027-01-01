@@ -41,8 +41,8 @@ use glam::{Vec2, Vec3};
 use horizon_core::log_warning;
 use horizon_nanite::MAX_BVH_LEVELS;
 use horizon_nanite::gpu::*;
-use wgpu::util::DownloadBuffer;
-use wgpu::{BindGroupEntry, BindGroupLayoutEntry, BindingResource, ShaderStages};
+use horizon_gpu::util::DownloadBuffer;
+use horizon_gpu::{BindGroupEntry, BindGroupLayoutEntry, BindingResource, ShaderStages};
 
 use self::clip::{LEVELS, PAGE_TEXELS, PAGES, SPARE, SunClip};
 use self::local::{Held, LOCAL_VIEWS, LocalViews, Progress, SHADOW_LIGHTS};
@@ -73,7 +73,7 @@ const fn uniform_views(stages: ShaderStages) -> BindGroupLayoutEntry {
 const _: () = assert!(VIEWS * size_of::<GpuShadowView>() <= crate::resources::MOST_UNIFORM);
 
 /// Room for the views of the sun and of all lamps, with nothing in it. Shaders read it as storage or as a uniform.
-pub(crate) fn views_buffer(gpu: &Gpu) -> wgpu::Buffer {
+pub(crate) fn views_buffer(gpu: &Gpu) -> horizon_gpu::Buffer {
     read_both_ways(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64)
 }
 
@@ -368,35 +368,35 @@ struct Pool {
     plants: u32,
     /// Whether the table has room for what hides behind each page.
     hides: bool,
-    atlas: wgpu::TextureView,
+    atlas: horizon_gpu::TextureView,
     /// The same of what is still in pages with movers.
     under_size: [u32; 2],
     /// What `most_under` was when it was made.
     most_under: u32,
-    under: wgpu::TextureView,
-    state: wgpu::Buffer,
-    masks: wgpu::Buffer,
-    slots: wgpu::Buffer,
-    orders: wgpu::Buffer,
-    pairs: wgpu::Buffer,
-    boxes: wgpu::Buffer,
-    casters: wgpu::Buffer,
-    groups: wgpu::Buffer,
-    moves: wgpu::Buffer,
-    fields: wgpu::Buffer,
-    args: wgpu::Buffer,
+    under: horizon_gpu::TextureView,
+    state: horizon_gpu::Buffer,
+    masks: horizon_gpu::Buffer,
+    slots: horizon_gpu::Buffer,
+    orders: horizon_gpu::Buffer,
+    pairs: horizon_gpu::Buffer,
+    boxes: horizon_gpu::Buffer,
+    casters: horizon_gpu::Buffer,
+    groups: horizon_gpu::Buffer,
+    moves: horizon_gpu::Buffer,
+    fields: horizon_gpu::Buffer,
+    args: horizon_gpu::Buffer,
     /// Of the shadow pages' own culling run.
-    visible_clusters: wgpu::Buffer,
+    visible_clusters: horizon_gpu::Buffer,
     /// Not the scene's, which the glass passes read later in the frame.
-    raster_list: wgpu::Buffer,
-    counters: wgpu::Buffer,
-    draw_mask: wgpu::Buffer,
+    raster_list: horizon_gpu::Buffer,
+    counters: horizon_gpu::Buffer,
+    draw_mask: horizon_gpu::Buffer,
     /// Instances `casters` has room for.
     capacity: u32,
 }
 
 /// The casters, their groups and the frames of their last moves.
-fn caster_lists(gpu: &Gpu, instances: u32) -> [wgpu::Buffer; 3] {
+fn caster_lists(gpu: &Gpu, instances: u32) -> [horizon_gpu::Buffer; 3] {
     [
         storage_buffer(gpu, "shadow casters", u64::from(instances) * 112),
         storage_buffer(gpu, "groups of casters", u64::from(instances.div_ceil(GROUP)) * 32),
@@ -428,20 +428,20 @@ impl Pool {
 
     /// Puts the atlas and the tables into `scene`.
     fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2], plants: bool) -> Self {
-        use wgpu::BufferUsages as U;
+        use horizon_gpu::BufferUsages as U;
         let words = |label: &str, count: u64| storage_buffer(gpu, label, count * 4);
         let depth = |label, size: [u32; 2]| {
             let [width, height] = size.map(|pages| pages * PAGE_TEXELS);
-            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                size: horizon_gpu::Extent3d { width, height, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+                dimension: horizon_gpu::TextureDimension::D2,
                 format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
+                usage: horizon_gpu::TextureUsages::RENDER_ATTACHMENT
+                    | horizon_gpu::TextureUsages::TEXTURE_BINDING
+                    | horizon_gpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
@@ -486,7 +486,7 @@ impl Pool {
             groups,
             moves,
             fields: words("sway fields in the making", u64::from((plants * FIELD * CELL_WORDS).max(1))),
-            args: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            args: gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("shadow arguments"),
                 size: (A_SHORT_INSIDE + 1) * 16,
                 usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
@@ -503,7 +503,7 @@ impl Pool {
     /// The instances' buffer may have grown, and what goes with it has to as well. Only the GPU knows what is in these, so
     /// it copies that, and no shadow has to be drawn again. A larger buffer of instances is a new generation of the scene,
     /// which makes the bind groups again.
-    fn grow(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, instances: u32) {
+    fn grow(&mut self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder, instances: u32) {
         if instances <= self.capacity {
             return;
         }
@@ -547,7 +547,7 @@ struct CameraState {
     /// Copied into `SceneResources::shadow_views` when it is this camera's turn.
     sampled: Input,
     /// With the generations they were made for: of the scene, the view and the maps.
-    groups: Option<([u64; 3], Vec<Vec<wgpu::BindGroup>>)>,
+    groups: Option<([u64; 3], Vec<Vec<horizon_gpu::BindGroup>>)>,
 }
 
 impl CameraState {
@@ -570,9 +570,9 @@ struct Scratch {
 struct Kit {
     stages: Vec<Stage>,
     /// Uniforms picked by a dynamic offset, `stride` bytes apart.
-    cull_params: wgpu::Buffer,
-    sizes: wgpu::Buffer,
-    first_pairs: wgpu::Buffer,
+    cull_params: horizon_gpu::Buffer,
+    sizes: horizon_gpu::Buffer,
+    first_pairs: horizon_gpu::Buffer,
     stride: u32,
     pool: Pool,
 }
@@ -642,7 +642,7 @@ pub struct Shadow {
     shown: bool,
     /// Timestamps of a test, [`MARKS`] a frame, and how many are taken.
     #[cfg(test)]
-    times: Option<(wgpu::QuerySet, u32)>,
+    times: Option<(horizon_gpu::QuerySet, u32)>,
 }
 
 /// Whether shadows whose shapes were `drawn` this many times coarser are worth drawing again now that `may` is enough. What
@@ -660,7 +660,7 @@ struct Follow {
 
 impl Follow {
     /// `clock` is the last recorded frame.
-    fn ask(&self, gpu: &Gpu, state: &wgpu::Buffer, clock: u32) {
+    fn ask(&self, gpu: &Gpu, state: &horizon_gpu::Buffer, clock: u32) {
         let answer = self.answer.clone();
         let words = state.slice(S_SHOWN * 4..(S_SHOWN + VIEW_WORDS as u64) * 4);
         DownloadBuffer::read_buffer(&gpu.device, &gpu.queue, &words, move |bytes| {
@@ -695,7 +695,7 @@ fn cull_params() -> Vec<[u32; 4]> {
     (0..MAX_BVH_LEVELS).map(level).chain([[1, 0, C_NODES_P1, 0]]).collect()
 }
 
-fn parameters(gpu: &Gpu, label: &str, stride: u32, values: &[[u32; 4]]) -> wgpu::Buffer {
+fn parameters(gpu: &Gpu, label: &str, stride: u32, values: &[[u32; 4]]) -> horizon_gpu::Buffer {
     let mut bytes = vec![0; values.len() * stride as usize];
     for (slot, value) in bytes.chunks_exact_mut(stride as usize).zip(values) {
         slot[..size_of_val(value)].copy_from_slice(bytemuck::bytes_of(value));
@@ -732,9 +732,9 @@ impl Kit {
 
 /// Records dispatches of one camera.
 struct Recorder<'a, 'e> {
-    pass: &'e mut wgpu::ComputePass<'static>,
+    pass: &'e mut horizon_gpu::ComputePass<'static>,
     kit: &'a Kit,
-    groups: &'a [Vec<wgpu::BindGroup>],
+    groups: &'a [Vec<horizon_gpu::BindGroup>],
 }
 
 impl Recorder<'_, '_> {
@@ -934,13 +934,13 @@ impl Shadow {
         }
     }
     #[cfg(test)]
-    fn mark(&self, encoder: &mut wgpu::CommandEncoder, number: u32) {
+    fn mark(&self, encoder: &mut horizon_gpu::CommandEncoder, number: u32) {
         if let Some((set, taken)) = self.times.as_ref().filter(|(set, taken)| *taken < set.count()) {
             encoder.write_timestamp(set, taken + number);
         }
     }
     #[cfg(not(test))]
-    fn mark(&self, _: &mut wgpu::CommandEncoder, _: u32) {}
+    fn mark(&self, _: &mut horizon_gpu::CommandEncoder, _: u32) {}
 
     /// The pipelines and the atlas, ahead of the first frame with something that casts a shadow.
     pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, texels: [u32; 2]) {
@@ -949,7 +949,7 @@ impl Shadow {
 
     /// For tools that count: `state`, `slots` and `masks` of store.wgsl, and how many views moved boxes were tested in.
     #[doc(hidden)]
-    pub fn counters(&self) -> Option<([&wgpu::Buffer; 3], u32)> {
+    pub fn counters(&self) -> Option<([&horizon_gpu::Buffer; 3], u32)> {
         let pool = &self.kit.as_ref()?.pool;
         Some(([&pool.state, &pool.slots, &pool.masks], self.scratch.shadows.view_count))
     }
@@ -1662,11 +1662,11 @@ impl Shadow {
 
         // Under the movers first, because the atlas takes pages from there.
         for under in [true, false].into_iter().skip(usize::from(!movers)) {
-            let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut render = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some(if under { "under the movers" } else { "shadow pages" }),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
                     view: if under { &pool.under } else { &pool.atlas },
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
                 ..Default::default()

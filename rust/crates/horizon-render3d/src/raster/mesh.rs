@@ -1,7 +1,7 @@
 //! Tier 1: task and mesh shaders.
 
 use horizon_nanite::gpu::{GpuRasterParams, GpuView};
-use wgpu::{BindGroupLayoutEntry, ShaderStages};
+use horizon_gpu::{BindGroupLayoutEntry, ShaderStages};
 
 use crate::pass::*;
 use crate::raster::geometry_bindings;
@@ -42,20 +42,20 @@ pub const PASSES: &[PassDesc] = &[
 pub fn pipeline(
     gpu: &Gpu,
     desc: &PassDesc,
-    layout: &wgpu::PipelineLayout,
-    module: &wgpu::ShaderModule,
-    primitive: wgpu::PrimitiveState,
-) -> wgpu::RenderPipeline {
-    let options = wgpu::PipelineCompilationOptions::default;
-    gpu.device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+    layout: &horizon_gpu::PipelineLayout,
+    module: &horizon_gpu::ShaderModule,
+    primitive: horizon_gpu::PrimitiveState,
+) -> horizon_gpu::RenderPipeline {
+    let options = horizon_gpu::PipelineCompilationOptions::default;
+    gpu.device.create_mesh_pipeline(&horizon_gpu::MeshPipelineDescriptor {
         label: Some(desc.also[0]),
         layout: Some(layout),
-        task: Some(wgpu::TaskState { module, entry_point: Some(desc.entry), compilation_options: options() }),
-        mesh: wgpu::MeshState { module, entry_point: Some(desc.also[0]), compilation_options: options() },
+        task: Some(horizon_gpu::TaskState { module, entry_point: Some(desc.entry), compilation_options: options() }),
+        mesh: horizon_gpu::MeshState { module, entry_point: Some(desc.also[0]), compilation_options: options() },
         primitive,
         depth_stencil: Some(depth_state()),
         multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(horizon_gpu::FragmentState {
             module,
             entry_point: Some(desc.also[1]),
             compilation_options: options(),
@@ -80,8 +80,8 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU with mesh shaders"]
     fn primitive_culling_changes_no_pixel() {
-        let one_sided = |bin: u32| wgpu::PrimitiveState {
-            cull_mode: (bin == BIN_OPAQUE).then_some(wgpu::Face::Back),
+        let one_sided = |bin: u32| horizon_gpu::PrimitiveState {
+            cull_mode: (bin == BIN_OPAQUE).then_some(horizon_gpu::Face::Back),
             ..Default::default()
         };
         let camera = Camera { rotation: Quat::from_rotation_y(0.8), ..Default::default() };

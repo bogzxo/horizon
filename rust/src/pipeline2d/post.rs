@@ -5,7 +5,7 @@ use horizon_core::Color;
 use horizon_graphics::effects::{
     EffectTargets, PostContext as GraphicsPostContext, PostEffect as GraphicsPostEffect, run_chain,
 };
-use horizon_graphics::{GraphicsDevice, GraphicsError, RenderTarget, wgpu};
+use horizon_graphics::{GraphicsDevice, GraphicsError, RenderTarget};
 
 /// Context passed to [`BeforeResolveHook`] and [`PostPass2D`] callbacks.
 #[derive(Clone, Copy, Debug)]
@@ -24,7 +24,7 @@ pub type BeforeResolveHook =
 
 /// Offscreen post-processing pass executed in order on `OffscreenFancy` and `DeferredFancy`. It is `Send` because the renderer may
 /// have a thread of its own, except in a browser, where GPU objects belong to one thread.
-pub trait PostPass2D: wgpu::WasmNotSend {
+pub trait PostPass2D: horizon_gpu::WasmNotSend {
     fn name(&self) -> &str;
 
     fn enabled(&self) -> bool {
@@ -57,7 +57,7 @@ impl<E> GraphicsEffectPass<E> {
     }
 }
 
-impl<E: GraphicsPostEffect + wgpu::WasmNotSend> PostPass2D for GraphicsEffectPass<E> {
+impl<E: GraphicsPostEffect + horizon_gpu::WasmNotSend> PostPass2D for GraphicsEffectPass<E> {
     fn name(&self) -> &str {
         &self.name
     }
@@ -101,7 +101,7 @@ impl PostProcessor2D {
         self.passes.push(pass);
     }
 
-    pub fn add_graphics_effect<E: GraphicsPostEffect + wgpu::WasmNotSend + 'static>(
+    pub fn add_graphics_effect<E: GraphicsPostEffect + horizon_gpu::WasmNotSend + 'static>(
         &mut self,
         name: impl Into<String>,
         effect: E,
@@ -226,48 +226,48 @@ impl GraphicsPostEffect for PassAsEffect<'_> {
 }
 
 pub(crate) struct SingleInputShader {
-    bind_group_layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-    sampler: wgpu::Sampler,
-    uniform_buffer: wgpu::Buffer,
+    bind_group_layout: horizon_gpu::BindGroupLayout,
+    pipeline: horizon_gpu::RenderPipeline,
+    sampler: horizon_gpu::Sampler,
+    uniform_buffer: horizon_gpu::Buffer,
 }
 
 impl SingleInputShader {
     pub(crate) fn new(
         gpu: &GraphicsDevice,
-        format: wgpu::TextureFormat,
+        format: horizon_gpu::TextureFormat,
         label: &str,
         wgsl: &str,
     ) -> Self {
         let device = &gpu.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+            source: horizon_gpu::ShaderSource::Wgsl(wgsl.into()),
         });
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let bind_group_layout = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some(label),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -275,46 +275,46 @@ impl SingleInputShader {
                 },
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
             label: Some(label),
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(horizon_gpu::ColorTargetState {
                     format,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: horizon_gpu::ColorWrites::ALL,
                 })],
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: horizon_gpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: horizon_gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: crate::graphics::pipeline_store::of(device).cache(),
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = device.create_sampler(&horizon_gpu::SamplerDescriptor {
             label: Some(label),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: horizon_gpu::FilterMode::Linear,
+            min_filter: horizon_gpu::FilterMode::Linear,
             ..Default::default()
         });
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform_buffer = device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some(label),
             size: 32,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
@@ -335,19 +335,19 @@ impl SingleInputShader {
     ) {
         let bytes = words_to_bytes(uniform_words);
         gpu.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some(label),
             layout: &self.bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(input.view()),
+                    resource: horizon_gpu::BindingResource::TextureView(input.view()),
                 },
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: horizon_gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 2,
                     resource: self.uniform_buffer.as_entire_binding(),
                 },
@@ -356,15 +356,15 @@ impl SingleInputShader {
 
         let mut encoder = gpu.encoder(label);
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some(label),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: output.view(),
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: horizon_gpu::Operations {
+                        load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT),
+                        store: horizon_gpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
@@ -378,58 +378,58 @@ impl SingleInputShader {
 }
 
 pub(crate) struct DualInputShader {
-    bind_group_layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-    sampler: wgpu::Sampler,
-    uniform_buffer: wgpu::Buffer,
+    bind_group_layout: horizon_gpu::BindGroupLayout,
+    pipeline: horizon_gpu::RenderPipeline,
+    sampler: horizon_gpu::Sampler,
+    uniform_buffer: horizon_gpu::Buffer,
 }
 
 impl DualInputShader {
     pub(crate) fn new(
         gpu: &GraphicsDevice,
-        format: wgpu::TextureFormat,
+        format: horizon_gpu::TextureFormat,
         label: &str,
         wgsl: &str,
     ) -> Self {
         let device = &gpu.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+            source: horizon_gpu::ShaderSource::Wgsl(wgsl.into()),
         });
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let bind_group_layout = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some(label),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Texture {
+                        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: horizon_gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -437,46 +437,46 @@ impl DualInputShader {
                 },
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
             label: Some(label),
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(horizon_gpu::ColorTargetState {
                     format,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: horizon_gpu::ColorWrites::ALL,
                 })],
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: horizon_gpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: horizon_gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: crate::graphics::pipeline_store::of(device).cache(),
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = device.create_sampler(&horizon_gpu::SamplerDescriptor {
             label: Some(label),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: horizon_gpu::FilterMode::Linear,
+            min_filter: horizon_gpu::FilterMode::Linear,
             ..Default::default()
         });
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform_buffer = device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some(label),
             size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
@@ -498,23 +498,23 @@ impl DualInputShader {
     ) {
         let bytes = words_to_bytes(uniform_words);
         gpu.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some(label),
             layout: &self.bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(first.view()),
+                    resource: horizon_gpu::BindingResource::TextureView(first.view()),
                 },
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(second.view()),
+                    resource: horizon_gpu::BindingResource::TextureView(second.view()),
                 },
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: horizon_gpu::BindingResource::Sampler(&self.sampler),
                 },
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 3,
                     resource: self.uniform_buffer.as_entire_binding(),
                 },
@@ -523,15 +523,15 @@ impl DualInputShader {
 
         let mut encoder = gpu.encoder(label);
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some(label),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: output.view(),
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: horizon_gpu::Operations {
+                        load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT),
+                        store: horizon_gpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
@@ -547,7 +547,7 @@ impl DualInputShader {
 /// Multi-round separable Gaussian blur matching C# `GaussianBlur.cs` and `blur.slang`.
 #[derive(Default)]
 pub(crate) struct GaussianBlurKernel {
-    device: Option<(wgpu::Device, wgpu::TextureFormat)>,
+    device: Option<(horizon_gpu::Device, horizon_gpu::TextureFormat)>,
     copy: Option<SingleInputShader>,
     blur: Option<SingleInputShader>,
     mix: Option<DualInputShader>,
@@ -694,7 +694,7 @@ impl GaussianBlurKernel {
 pub struct BlurPass2D {
     pub radius: f32,
     pub enabled: bool,
-    device: Option<(wgpu::Device, wgpu::TextureFormat)>,
+    device: Option<(horizon_gpu::Device, horizon_gpu::TextureFormat)>,
     kernel: GaussianBlurKernel,
     scratch: TargetPool,
 }
@@ -767,7 +767,7 @@ pub struct FadePass2D {
     pub color: Color,
     pub opacity: f32,
     pub enabled: bool,
-    device: Option<(wgpu::Device, wgpu::TextureFormat)>,
+    device: Option<(horizon_gpu::Device, horizon_gpu::TextureFormat)>,
     shader: Option<SingleInputShader>,
 }
 
@@ -838,7 +838,7 @@ pub struct ColorGradePass2D {
     pub saturation: f32,
     pub vignette: f32,
     pub enabled: bool,
-    device: Option<(wgpu::Device, wgpu::TextureFormat)>,
+    device: Option<(horizon_gpu::Device, horizon_gpu::TextureFormat)>,
     shader: Option<SingleInputShader>,
 }
 

@@ -58,18 +58,18 @@ impl Drop for Number {
 #[derive(Default)]
 pub struct GpuLayers {
     /// By the number of the layer, so numbers should be small.
-    views: Vec<Option<wgpu::TextureView>>,
+    views: Vec<Option<horizon_gpu::TextureView>>,
 }
 
 impl GpuLayers {
-    pub fn set(&mut self, layer: GpuLayer, view: wgpu::TextureView) {
+    pub fn set(&mut self, layer: GpuLayer, view: horizon_gpu::TextureView) {
         let at = layer.0 as usize;
         if self.views.len() <= at {
             self.views.resize(at + 1, None);
         }
         self.views[at] = Some(view);
     }
-    pub fn get(&self, layer: GpuLayer) -> Option<&wgpu::TextureView> {
+    pub fn get(&self, layer: GpuLayer) -> Option<&horizon_gpu::TextureView> {
         self.views.get(layer.0 as usize)?.as_ref()
     }
     /// Forgets every layer and keeps the memory for the next frame.
@@ -163,25 +163,25 @@ mod tests {
     }
 
     /// An 8 by 4 picture in which every texel has a colour of its own.
-    fn picture(gpu: &GraphicsDevice, blue: u8) -> (wgpu::TextureView, Vec<[u8; 4]>) {
+    fn picture(gpu: &GraphicsDevice, blue: u8) -> (horizon_gpu::TextureView, Vec<[u8; 4]>) {
         let texels: Vec<[u8; 4]> =
             (0..32).map(|i| [(i % 8) as u8 * 30, (i / 8) as u8 * 60, blue, 255]).collect();
-        let size = wgpu::Extent3d { width: 8, height: 4, depth_or_array_layers: 1 };
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let size = horizon_gpu::Extent3d { width: 8, height: 4, depth_or_array_layers: 1 };
+        let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
             label: Some("layer test"),
             size,
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: horizon_gpu::TextureDimension::D2,
             format: RenderTarget::FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: horizon_gpu::TextureUsages::TEXTURE_BINDING | horizon_gpu::TextureUsages::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
         gpu.queue.write_texture(
             texture.as_image_copy(),
             texels.as_flattened(),
-            wgpu::TexelCopyBufferLayout {
+            horizon_gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(32),
                 rows_per_image: None,
@@ -199,7 +199,7 @@ mod tests {
         const BLUE: [u8; 4] = [0, 0, 255, 255];
         pollster::block_on(async {
             let gpu = GraphicsDevice::headless().await.unwrap();
-            let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let scope = gpu.device.push_error_scope(horizon_gpu::ErrorFilter::Validation);
             let target = gpu.target(12, 6).unwrap();
             let mut renderer = Renderer2D::offscreen(&gpu);
             let mut canvas = Canvas::new();

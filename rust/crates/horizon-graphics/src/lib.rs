@@ -1,8 +1,8 @@
-//! WebGPU rendering for Horizon. All GPU objects belong to one explicit device.
+//! 2D rendering and graphics services for Horizon. All GPU objects belong to one explicit device.
 //! Simulation may prepare images and draw lists without a device or a running window.
 
 pub use horizon_core::{Color, Insets, Origin, OutlineStep, Rect};
-pub use wgpu;
+pub use horizon_gpu as gpu;
 mod ui_hdr;
 mod tone_map;
 pub use tone_map::{TONE_MAP_WGSL, ToneMap};
@@ -23,7 +23,7 @@ pub mod pipeline_store;
 #[cfg(target_arch = "wasm32")]
 pub mod pipeline_store {
     pub struct Making;
-    pub fn of(_: &wgpu::Device) -> Making {
+    pub fn of(_: &horizon_gpu::Device) -> Making {
         Making
     }
     /// It compiles beside the page and doesn't say how far it is.
@@ -31,7 +31,7 @@ pub mod pipeline_store {
         0
     }
     impl Making {
-        pub fn cache(&self) -> Option<&wgpu::PipelineCache> {
+        pub fn cache(&self) -> Option<&horizon_gpu::PipelineCache> {
             None
         }
     }

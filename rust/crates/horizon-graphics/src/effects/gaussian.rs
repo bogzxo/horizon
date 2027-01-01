@@ -182,7 +182,7 @@ struct Passes {
 }
 
 impl Passes {
-    fn new(gpu: &GraphicsDevice, format: wgpu::TextureFormat) -> Result<Self, GraphicsError> {
+    fn new(gpu: &GraphicsDevice, format: horizon_gpu::TextureFormat) -> Result<Self, GraphicsError> {
         Ok(Self {
             copy: FullscreenPass::new(gpu, format, COPY_WGSL, "gaussian-copy", 1, 0)?,
             downsample: FullscreenPass::new(
@@ -214,7 +214,7 @@ impl GaussianBlur {
     pub(super) fn ensure_passes(
         &mut self,
         gpu: &GraphicsDevice,
-        format: wgpu::TextureFormat,
+        format: horizon_gpu::TextureFormat,
     ) -> Result<(), GraphicsError> {
         if self.passes.is_none() {
             self.passes = Some(Passes::new(gpu, format)?);

@@ -1,7 +1,7 @@
 //! The passes of the shadow pages as data, their pipelines, and which buffer goes to which binding.
 
 use horizon_nanite::gpu::{GpuCullParams, GpuView};
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages};
 
 use super::{PageView, Shadows};
 use crate::at_once::at_once;
@@ -279,25 +279,25 @@ pub const MARK_NEAR: usize = PASSES.len() - 2;
 pub const HIDE: usize = PASSES.len() - 1;
 
 pub enum Pipeline {
-    Compute(wgpu::ComputePipeline),
-    Draw(wgpu::RenderPipeline),
+    Compute(horizon_gpu::ComputePipeline),
+    Draw(horizon_gpu::RenderPipeline),
 }
 
 pub struct Stage {
     pub pipeline: Pipeline,
-    layouts: Vec<wgpu::BindGroupLayout>,
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
 }
 
 /// The pipelines, in the order of [`PASSES`].
 pub fn stages(gpu: &Gpu) -> Vec<Stage> {
-    let mut modules: Vec<(*const [&str], wgpu::ShaderModule)> = vec![];
+    let mut modules: Vec<(*const [&str], horizon_gpu::ShaderModule)> = vec![];
     let of_pass: Vec<_> = PASSES
         .iter()
         .map(|desc| {
             let known = modules.iter().position(|(shader, _)| std::ptr::eq(*shader, desc.shader));
             known.unwrap_or_else(|| {
-                let source = wgpu::ShaderSource::Wgsl(desc.source().into());
-                let module = wgpu::ShaderModuleDescriptor { label: Some(desc.entry), source };
+                let source = horizon_gpu::ShaderSource::Wgsl(desc.source().into());
+                let module = horizon_gpu::ShaderModuleDescriptor { label: Some(desc.entry), source };
                 modules.push((desc.shader, crate::trial::our_module(&gpu.device, module)));
                 modules.len() - 1
             })
@@ -308,20 +308,20 @@ pub fn stages(gpu: &Gpu) -> Vec<Stage> {
     at_once(PASSES.len(), |at| stage(gpu, &PASSES[at], &modules[of_pass[at]]))
 }
 
-fn stage(gpu: &Gpu, desc: &PassDesc, module: &wgpu::ShaderModule) -> Stage {
+fn stage(gpu: &Gpu, desc: &PassDesc, module: &horizon_gpu::ShaderModule) -> Stage {
     let layouts = desc.bind_group_layouts(&gpu.device);
     let layout = desc.pipeline_layout(&gpu.device, &layouts);
-    let options = wgpu::PipelineCompilationOptions::default;
+    let options = horizon_gpu::PipelineCompilationOptions::default;
     let pipeline = if desc.kind == PassKind::IndirectDraw {
         let mut depth = depth_state();
         // What sets pages back or copies them takes the place of whatever is there.
         if desc.also.first().map_or(desc.entry != "vs_page_inside", |entry| *entry == "fs_tile") {
-            depth.depth_compare = Some(wgpu::CompareFunction::Always);
+            depth.depth_compare = Some(horizon_gpu::CompareFunction::Always);
         }
-        Pipeline::Draw(gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        Pipeline::Draw(gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some(desc.entry),
             layout: Some(&layout),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module,
                 entry_point: Some(desc.entry),
                 compilation_options: options(),
@@ -331,7 +331,7 @@ fn stage(gpu: &Gpu, desc: &PassDesc, module: &wgpu::ShaderModule) -> Stage {
             primitive: Default::default(),
             depth_stencil: Some(depth),
             multisample: Default::default(),
-            fragment: desc.also.first().map(|entry| wgpu::FragmentState {
+            fragment: desc.also.first().map(|entry| horizon_gpu::FragmentState {
                 module,
                 entry_point: Some(entry),
                 compilation_options: options(),
@@ -341,7 +341,7 @@ fn stage(gpu: &Gpu, desc: &PassDesc, module: &wgpu::ShaderModule) -> Stage {
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         }))
     } else {
-        Pipeline::Compute(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        Pipeline::Compute(gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some(desc.entry),
             layout: Some(&layout),
             module,
@@ -360,9 +360,9 @@ pub struct Resources<'a> {
     pub pool: &'a super::Pool,
     pub(super) page_views: &'a Input,
     pub(super) shadows: &'a Input,
-    pub cull_params: &'a wgpu::Buffer,
-    pub sizes: &'a wgpu::Buffer,
-    pub first_pairs: &'a wgpu::Buffer,
+    pub cull_params: &'a horizon_gpu::Buffer,
+    pub sizes: &'a horizon_gpu::Buffer,
+    pub first_pairs: &'a horizon_gpu::Buffer,
 }
 
 impl<'a> Resources<'a> {
@@ -382,8 +382,8 @@ impl<'a> Resources<'a> {
                 } else {
                     self.first_pairs
                 };
-                let size = wgpu::BufferSize::new(size_of::<[u32; 4]>() as u64);
-                return BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size });
+                let size = horizon_gpu::BufferSize::new(size_of::<[u32; 4]>() as u64);
+                return BindingResource::Buffer(horizon_gpu::BufferBinding { buffer, offset: 0, size });
             }
             (0, 3) => &pool.draw_mask,
             (1, 0) if stage == MARK || stage == MARK_NEAR => return BindingResource::TextureView(&self.targets.depth.view),
@@ -431,7 +431,7 @@ impl<'a> Resources<'a> {
 }
 
 /// The groups of every stage, and those of the odd levels of nodes at the end.
-pub fn bind_groups(gpu: &Gpu, stages: &[Stage], resources: &Resources<'_>, maps: &Maps) -> Vec<Vec<wgpu::BindGroup>> {
+pub fn bind_groups(gpu: &Gpu, stages: &[Stage], resources: &Resources<'_>, maps: &Maps) -> Vec<Vec<horizon_gpu::BindGroup>> {
     let one = |number: usize, odd: bool| {
         let groups = PASSES[number].groups.iter().zip(&stages[number].layouts).enumerate();
         let made = groups.map(|(group, (entries, layout))| {
@@ -440,12 +440,12 @@ pub fn bind_groups(gpu: &Gpu, stages: &[Stage], resources: &Resources<'_>, maps:
             }
             let entries: Vec<_> = entries
                 .iter()
-                .map(|e| wgpu::BindGroupEntry {
+                .map(|e| horizon_gpu::BindGroupEntry {
                     binding: e.binding,
                     resource: resources.of(number, group, e.binding, odd),
                 })
                 .collect();
-            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some(PASSES[number].entry),
                 layout,
                 entries: &entries,

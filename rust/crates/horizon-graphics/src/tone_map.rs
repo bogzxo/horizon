@@ -260,11 +260,11 @@ fn tone_map(color: vec3<f32>, kind: u32) -> vec3<f32> {
                  mapped[id.y * arrayLength(&colors) + id.x] = vec4<u32>(bitcast<vec3<u32>>(color), 0u);
              }}"
         );
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("tone map test"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: horizon_gpu::ShaderSource::Wgsl(source.into()),
         });
-        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: None,
             layout: None,
             module: &module,
@@ -275,22 +275,22 @@ fn tone_map(color: vec3<f32>, kind: u32) -> vec3<f32> {
         let colors: Vec<[f32; 4]> = samples().iter().map(|c| c.extend(0.0).to_array()).collect();
         let bytes: &[u8] = bytemuck::cast_slice(&colors);
         let buffer = |size: usize, usage| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: None,
                 size: size as u64,
-                usage: wgpu::BufferUsages::STORAGE | usage,
+                usage: horizon_gpu::BufferUsages::STORAGE | usage,
                 mapped_at_creation: false,
             })
         };
-        let input = buffer(bytes.len(), wgpu::BufferUsages::COPY_DST);
-        let output = buffer(bytes.len() * 4, wgpu::BufferUsages::COPY_SRC);
+        let input = buffer(bytes.len(), horizon_gpu::BufferUsages::COPY_DST);
+        let output = buffer(bytes.len() * 4, horizon_gpu::BufferUsages::COPY_SRC);
         gpu.queue.write_buffer(&input, 0, bytes);
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: input.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
+                horizon_gpu::BindGroupEntry { binding: 0, resource: input.as_entire_binding() },
+                horizon_gpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
             ],
         });
         let mut encoder = gpu.encoder("tone map test");
@@ -312,13 +312,13 @@ fn tone_map(color: vec3<f32>, kind: u32) -> vec3<f32> {
     fn tone_map_2d_is_bit_identical_on_the_gpu() {
         assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
         let vulkan = || {
-            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            let mut desc = horizon_gpu::InstanceDescriptor::new_without_display_handle();
             // On macOS Metal is the only API there is.
             desc.backends =
-                if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN };
-            wgpu::Instance::new(desc)
+                if cfg!(target_os = "macos") { horizon_gpu::Backends::METAL } else { horizon_gpu::Backends::VULKAN };
+            horizon_gpu::Instance::new(desc)
         };
-        let instances: [fn() -> wgpu::Instance; 3] =
+        let instances: [fn() -> horizon_gpu::Instance; 3] =
             [crate::GraphicsDevice::instance, crate::GraphicsDevice::instance_3d, vulkan];
         for instance in instances {
             pollster::block_on(async {

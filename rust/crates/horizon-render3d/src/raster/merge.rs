@@ -3,7 +3,7 @@
 
 use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{GpuRasterParams, GpuView};
-use wgpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess, TextureFormat};
+use horizon_gpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess, TextureFormat};
 
 use super::hardware::depth_state;
 use super::software::{Software, number};
@@ -57,22 +57,22 @@ pub const PASSES: &[PassDesc] = &[
 ];
 
 struct Variant {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
+    layout: horizon_gpu::BindGroupLayout,
+    pipeline: horizon_gpu::RenderPipeline,
     /// By view, with the generations of the view, the scene and the pixels.
-    views: Vec<Option<([u64; 3], wgpu::BindGroup)>>,
+    views: Vec<Option<([u64; 3], horizon_gpu::BindGroup)>>,
 }
 
 impl Variant {
     fn new(gpu: &Gpu, desc: &PassDesc) -> Self {
         let mut layouts = desc.bind_group_layouts(&gpu.device);
         let layout = desc.pipeline_layout(&gpu.device, &layouts);
-        let source = wgpu::ShaderSource::Wgsl(desc.source().into());
-        let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some("software merge"), source });
-        let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let source = horizon_gpu::ShaderSource::Wgsl(desc.source().into());
+        let module = own_shader(&gpu.device, horizon_gpu::ShaderModuleDescriptor { label: Some("software merge"), source });
+        let pipeline = gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some("software merge"),
             layout: Some(&layout),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &module,
                 entry_point: Some("vs_fullscreen"),
                 compilation_options: Default::default(),
@@ -81,7 +81,7 @@ impl Variant {
             primitive: Default::default(),
             depth_stencil: Some(depth_state()),
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &module,
                 entry_point: Some("fs_merge"),
                 compilation_options: Default::default(),
@@ -132,9 +132,9 @@ impl Merge {
             let mut binding = 0;
             let entries = resources.map(|resource| {
                 binding += 1;
-                wgpu::BindGroupEntry { binding: binding - 1, resource }
+                horizon_gpu::BindGroupEntry { binding: binding - 1, resource }
             });
-            let group = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let group = ctx.gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("software merge"),
                 layout: &variant.layout,
                 entries: &entries,
@@ -142,18 +142,18 @@ impl Merge {
             (made_for, group)
         });
 
-        let keep = wgpu::StoreOp::Store;
-        let mut render = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let keep = horizon_gpu::StoreOp::Store;
+        let mut render = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("software merge"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: &ctx.targets.visibility.view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: keep },
+                ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: keep },
             })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
                 view: &ctx.targets.depth.view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: keep }),
+                depth_ops: Some(horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: keep }),
                 stencil_ops: None,
             }),
             ..Default::default()

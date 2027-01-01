@@ -463,8 +463,8 @@ fn float_capture_distinguishes_display_transfer_and_row_padding() {
 }
 
 impl Order {
-    fn of(format: wgpu::TextureFormat) -> Option<Self> {
-        use wgpu::TextureFormat as F;
+    fn of(format: horizon_gpu::TextureFormat) -> Option<Self> {
+        use horizon_gpu::TextureFormat as F;
         match format {
             F::Rgba8Unorm | F::Rgba8UnormSrgb => Some(Self::Rgba),
             F::Rgba16Float => Some(Self::Float { linear: true }),
@@ -476,11 +476,11 @@ impl Order {
 
 impl Readbacks {
     /// Whether the surface of `adapter` can be copied from.
-    pub(crate) fn supported(surface: &wgpu::Surface<'_>, adapter: &wgpu::Adapter) -> bool {
+    pub(crate) fn supported(surface: &horizon_gpu::Surface<'_>, adapter: &horizon_gpu::Adapter) -> bool {
         surface
             .get_capabilities(adapter)
             .usages
-            .contains(wgpu::TextureUsages::COPY_SRC)
+            .contains(horizon_gpu::TextureUsages::COPY_SRC)
     }
     /// Fails every sink. For a surface that cannot be read back.
     pub(crate) fn refuse(sinks: Vec<Sink>, error: impl Fn() -> CaptureError) {
@@ -493,9 +493,9 @@ impl Readbacks {
     pub(crate) fn start(
         &self,
         gpu: &GraphicsDevice,
-        texture: &wgpu::Texture,
+        texture: &horizon_gpu::Texture,
         sinks: Vec<Sink>,
-        space: wgpu::SurfaceColorSpace,
+        space: horizon_gpu::SurfaceColorSpace,
     ) {
         let Some(order) = Order::of(texture.format()) else {
             let name = format!("{:?}", texture.format());
@@ -505,31 +505,31 @@ impl Readbacks {
         let (order, stride) = match order {
             Order::Float { .. } => (
                 Order::Float {
-                    linear: space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear,
+                    linear: space == horizon_gpu::SurfaceColorSpace::ExtendedSrgbLinear,
                 },
                 width * 8,
             ),
             _ => (order, width * 4),
         };
-        let aligned = stride.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let aligned = stride.next_multiple_of(horizon_gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let size = u64::from(aligned) * u64::from(height);
         if size > gpu.device.limits().max_buffer_size {
             return Self::refuse(sinks, || {
                 CaptureError::Unsupported(format!("{width}x{height} exceeds the maximum buffer size"))
             });
         }
-        let staging = Arc::new(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let staging = Arc::new(gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("Horizon capture"),
             size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: horizon_gpu::BufferUsages::COPY_DST | horizon_gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         }));
         let mut encoder = gpu.encoder("Horizon capture");
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
+            horizon_gpu::TexelCopyBufferInfo {
                 buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
+                layout: horizon_gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(aligned),
                     rows_per_image: None,
@@ -545,7 +545,7 @@ impl Readbacks {
         let buffer = staging.clone();
         staging
             .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
+            .map_async(horizon_gpu::MapMode::Read, move |result| {
                 let count = sinks.len();
                 match result.map_err(|e| e.to_string()).and_then(|()| {
                     let bytes = buffer
@@ -582,7 +582,7 @@ impl Readbacks {
     pub(crate) fn poll(&self, gpu: &GraphicsDevice) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.in_flight.load(Ordering::SeqCst) > 0 {
-            let _ = crate::graphics::poll(&gpu.device, wgpu::PollType::Poll);
+            let _ = crate::graphics::poll(&gpu.device, horizon_gpu::PollType::Poll);
         }
         #[cfg(target_arch = "wasm32")]
         let _ = gpu;
@@ -594,7 +594,7 @@ impl Readbacks {
         {
             let give_up = Instant::now() + Duration::from_secs(30);
             while self.in_flight.load(Ordering::SeqCst) > 0 && Instant::now() < give_up {
-                let _ = crate::graphics::poll(&gpu.device, wgpu::PollType::Poll);
+                let _ = crate::graphics::poll(&gpu.device, horizon_gpu::PollType::Poll);
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -739,13 +739,13 @@ mod tests {
     use super::*;
     #[test]
     fn surface_readback_keeps_padded_bgra_rows_in_display_order() {
-        let pitch = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let pitch = horizon_gpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let mut bytes = vec![0xcd; 2 * pitch as usize];
         bytes[..8].copy_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255]);
         bytes[pitch as usize..][..8].copy_from_slice(&[7, 8, 9, 255, 10, 11, 12, 255]);
         for format in [
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::TextureFormat::Bgra8UnormSrgb,
+            horizon_gpu::TextureFormat::Bgra8Unorm,
+            horizon_gpu::TextureFormat::Bgra8UnormSrgb,
         ] {
             assert_eq!(
                 unpad(&bytes, 2, 2, pitch, Order::of(format).unwrap()),

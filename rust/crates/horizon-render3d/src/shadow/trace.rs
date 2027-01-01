@@ -10,7 +10,7 @@ pub(super) struct Trace {
     folder: PathBuf,
     ticks: Vec<(u32, bool)>,
     requested: Option<u32>,
-    copies: Vec<(PathBuf, wgpu::Buffer)>,
+    copies: Vec<(PathBuf, horizon_gpu::Buffer)>,
     first: bool,
 }
 
@@ -26,7 +26,7 @@ impl Trace {
         // The preceding frame has been submitted. Only now may we map its buffers.
         for (path, buffer) in self.copies.drain(..) {
             let read = buffer.clone();
-            buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            buffer.map_async(horizon_gpu::MapMode::Read, .., move |result| {
                 use std::io::Write;
                 if result.is_ok() && let Ok(bytes) = read.get_mapped_range(..)
                     && std::fs::File::create_new(&path).and_then(|mut f| f.write_all(&bytes)).is_ok()
@@ -46,12 +46,12 @@ impl Trace {
 
     pub(super) fn record(&mut self, ctx: &mut FrameContext<'_>, pool: &Pool, scratch: &Scratch) {
         let Some(tick) = self.requested.take() else { return };
-        let mut copy = |name: &str, source: &wgpu::Buffer| {
+        let mut copy = |name: &str, source: &horizon_gpu::Buffer| {
             let size = source.size();
-            let buffer = ctx.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            let buffer = ctx.gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("sun trace"),
                 size,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                usage: horizon_gpu::BufferUsages::MAP_READ | horizon_gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             ctx.encoder.copy_buffer_to_buffer(source, 0, &buffer, 0, size);
@@ -75,17 +75,17 @@ impl Trace {
         if std::env::var_os("HORIZON_SUN_DEPTH").is_some() && self.ticks.is_empty() {
             let texture = pool.atlas.texture();
             let row = texture.width() * 4;
-            let buffer = ctx.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            let buffer = ctx.gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("sun depth"),
                 size: u64::from(row) * u64::from(texture.height()),
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                usage: horizon_gpu::BufferUsages::MAP_READ | horizon_gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             ctx.encoder.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo { aspect: wgpu::TextureAspect::DepthOnly, ..texture.as_image_copy() },
-                wgpu::TexelCopyBufferInfo {
+                horizon_gpu::TexelCopyTextureInfo { aspect: horizon_gpu::TextureAspect::DepthOnly, ..texture.as_image_copy() },
+                horizon_gpu::TexelCopyBufferInfo {
                     buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+                    layout: horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
                 },
                 texture.size(),
             );
@@ -108,7 +108,7 @@ impl Trace {
 /// HORIZON_SHADOW_PAGE_TRACE must name an existing empty directory.
 pub(super) struct PageTrace {
     folder: PathBuf,
-    previous: Option<(PathBuf, wgpu::Buffer)>,
+    previous: Option<(PathBuf, horizon_gpu::Buffer)>,
     next: u32,
     active: bool,
 }
@@ -133,7 +133,7 @@ impl PageTrace {
     pub(super) fn begin(&mut self, ctx: &FrameContext<'_>) {
         if let Some((path, buffer)) = self.previous.take() {
             let read = buffer.clone();
-            buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            buffer.map_async(horizon_gpu::MapMode::Read, .., move |result| {
                 use std::io::Write;
                 if result.is_ok()
                     && let Ok(bytes) = read.get_mapped_range(..)
@@ -166,10 +166,10 @@ impl PageTrace {
         };
         let slots = u64::from(pool.slot_count());
         let masks_start = u64::from(super::MASK_WORDS * 9 + super::STRIP_WORDS);
-        let buffer = ctx.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = ctx.gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("shadow page trace"),
             size: (Self::STATE + 5 * Self::SLOTS + Self::REASONS * Self::WORDS) * 4,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::MAP_READ | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         for (source, from, to, words) in [

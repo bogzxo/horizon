@@ -235,39 +235,39 @@ const SLOT: u64 = 256;
 // The seeds and the radiance, a flood for every power of two of a side, the grids, the resolve.
 const SLOTS: u64 = 1 + 16 + Plan::MOST as u64 + 1;
 
-const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const MOMENTS: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
-const SEEDS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
+const LIGHT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rgba16Float;
+const MOMENTS: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rg16Float;
+const SEEDS: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rgba16Uint;
 
 /// The pipelines, made the first time a frame is path traced.
 struct Pipelines {
-    layout: wgpu::BindGroupLayout,
-    uniforms: wgpu::Buffer,
-    sampler: wgpu::Sampler,
-    no_light: wgpu::TextureView,
-    no_seeds: wgpu::TextureView,
-    seed: wgpu::RenderPipeline,
-    radiance: wgpu::RenderPipeline,
-    flood: wgpu::RenderPipeline,
-    cascade: wgpu::RenderPipeline,
-    resolve: wgpu::RenderPipeline,
+    layout: horizon_gpu::BindGroupLayout,
+    uniforms: horizon_gpu::Buffer,
+    sampler: horizon_gpu::Sampler,
+    no_light: horizon_gpu::TextureView,
+    no_seeds: horizon_gpu::TextureView,
+    seed: horizon_gpu::RenderPipeline,
+    radiance: horizon_gpu::RenderPipeline,
+    flood: horizon_gpu::RenderPipeline,
+    cascade: horizon_gpu::RenderPipeline,
+    resolve: horizon_gpu::RenderPipeline,
 }
 
 /// The textures of one size of picture and the bindings between them, which do not change from
 /// frame to frame.
 struct Targets {
     plan: Plan,
-    seeds: [wgpu::TextureView; 2],
-    radiance: wgpu::TextureView,
-    cascades: [wgpu::TextureView; 2],
-    light: [wgpu::TextureView; 2],
-    moments: [wgpu::TextureView; 2],
-    seed_group: wgpu::BindGroup,
+    seeds: [horizon_gpu::TextureView; 2],
+    radiance: horizon_gpu::TextureView,
+    cascades: [horizon_gpu::TextureView; 2],
+    light: [horizon_gpu::TextureView; 2],
+    moments: [horizon_gpu::TextureView; 2],
+    seed_group: horizon_gpu::BindGroup,
     /// By the texture they read.
-    flood_groups: [wgpu::BindGroup; 2],
-    radiance_groups: [wgpu::BindGroup; 2],
-    cascade_groups: [wgpu::BindGroup; 2],
-    resolve_groups: [wgpu::BindGroup; 2],
+    flood_groups: [horizon_gpu::BindGroup; 2],
+    radiance_groups: [horizon_gpu::BindGroup; 2],
+    cascade_groups: [horizon_gpu::BindGroup; 2],
+    resolve_groups: [horizon_gpu::BindGroup; 2],
 }
 
 /// What the path traced light keeps from frame to frame.
@@ -284,11 +284,11 @@ pub(crate) struct GiState {
 
 /// What a frame is traced from, besides the settings.
 pub(crate) struct GiFrame<'a> {
-    pub device: &'a wgpu::Device,
-    pub queue: &'a wgpu::Queue,
+    pub device: &'a horizon_gpu::Device,
+    pub queue: &'a horizon_gpu::Queue,
     /// The bindings of the lit pass, without the traced light in them.
-    pub lit_group: &'a wgpu::BindGroup,
-    pub lit_layout: &'a wgpu::BindGroupLayout,
+    pub lit_group: &'a horizon_gpu::BindGroup,
+    pub lit_layout: &'a horizon_gpu::BindGroupLayout,
     /// The shader of the lit pass, which the radiance shares its lights with.
     pub lit_shader: fn() -> String,
     pub view: Rect,
@@ -302,8 +302,8 @@ impl GiState {
     /// Compiles the shaders now rather than when the first frame is traced.
     pub(crate) fn warm_up(
         &mut self,
-        device: &wgpu::Device,
-        lit_layout: &wgpu::BindGroupLayout,
+        device: &horizon_gpu::Device,
+        lit_layout: &horizon_gpu::BindGroupLayout,
         lit_shader: &str,
     ) {
         self.pipelines
@@ -317,7 +317,7 @@ impl GiState {
     }
 
     /// The light of the last frame that was traced.
-    pub(crate) fn light(&self) -> Option<&wgpu::TextureView> {
+    pub(crate) fn light(&self) -> Option<&horizon_gpu::TextureView> {
         self.targets.as_ref().map(|t| &t.light[self.last])
     }
 
@@ -341,7 +341,7 @@ impl GiState {
         &mut self,
         frame: &GiFrame<'_>,
         settings: &PathTracing2D,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut horizon_gpu::CommandEncoder,
     ) {
         let (Some(pipelines), Some(targets)) = (&self.pipelines, &self.targets) else {
             return;
@@ -431,25 +431,25 @@ impl GiState {
         frame.queue.write_buffer(&pipelines.uniforms, 0, &slots);
 
         let mut pass = |label: &str,
-                        views: &[&wgpu::TextureView],
+                        views: &[&horizon_gpu::TextureView],
                         area: [u32; 2],
-                        pipeline: &wgpu::RenderPipeline,
+                        pipeline: &horizon_gpu::RenderPipeline,
                         lit: bool,
-                        group: &wgpu::BindGroup,
+                        group: &horizon_gpu::BindGroup,
                         slot: u64| {
             let attachment = |view| {
-                Some(wgpu::RenderPassColorAttachment {
+                Some(horizon_gpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                    ops: horizon_gpu::Operations {
+                        load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT),
+                        store: horizon_gpu::StoreOp::Store,
                     },
                 })
             };
             let both = [attachment(views[0]), attachment(views[views.len() - 1])];
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some(label),
                 color_attachments: &both[..views.len()],
                 depth_stencil_attachment: None,
@@ -511,8 +511,8 @@ fn shift(view: Rect, before: Rect, y_up: bool) -> Vec2 {
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, pipelines: &Pipelines, plan: Plan) -> Self {
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+    fn new(device: &horizon_gpu::Device, pipelines: &Pipelines, plan: Plan) -> Self {
+        let usage = horizon_gpu::TextureUsages::RENDER_ATTACHMENT | horizon_gpu::TextureUsages::TEXTURE_BINDING;
         let make = |label, size, format| {
             super::make_target_texture(device, label, size, format, usage).1
         };
@@ -547,47 +547,47 @@ impl Targets {
 }
 
 impl Pipelines {
-    fn new(device: &wgpu::Device, lit_layout: &wgpu::BindGroupLayout, lit_shader: &str) -> Self {
-        let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+    fn new(device: &horizon_gpu::Device, lit_layout: &horizon_gpu::BindGroupLayout, lit_shader: &str) -> Self {
+        let texture = |binding, sample_type| horizon_gpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
+            visibility: horizon_gpu::ShaderStages::FRAGMENT,
+            ty: horizon_gpu::BindingType::Texture {
                 sample_type,
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension: horizon_gpu::TextureViewDimension::D2,
                 multisampled: false,
             },
             count: None,
         };
-        let float = wgpu::TextureSampleType::Float { filterable: true };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let float = horizon_gpu::TextureSampleType::Float { filterable: true };
+        let layout = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some("horizon-lighting-2d-gi-bgl"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Buffer {
+                        ty: horizon_gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(size_of::<GpuGi>() as u64),
+                        min_binding_size: horizon_gpu::BufferSize::new(size_of::<GpuGi>() as u64),
                     },
                     count: None,
                 },
                 texture(1, float),
                 texture(2, float),
                 texture(3, float),
-                texture(4, wgpu::TextureSampleType::Uint),
-                wgpu::BindGroupLayoutEntry {
+                texture(4, horizon_gpu::TextureSampleType::Uint),
+                horizon_gpu::BindGroupLayoutEntry {
                     binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: horizon_gpu::ShaderStages::FRAGMENT,
+                    ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
         });
         let module = |label, source: String| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
                 label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
+                source: horizon_gpu::ShaderSource::Wgsl(source.into()),
             })
         };
         // The seeds and the radiance look at the frame the lit pass lights, with its lights.
@@ -596,8 +596,8 @@ impl Pipelines {
             format!("{lit_shader}{}{RADIANCE}", bindings(1)),
         );
         let own = module("horizon-lighting-2d-gi", format!("{}{TRACE}", bindings(0)));
-        let pipeline_layout = |label, groups: &[Option<&wgpu::BindGroupLayout>]| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = |label, groups: &[Option<&horizon_gpu::BindGroupLayout>]| {
+            device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: groups,
                 immediate_size: 0,
@@ -605,18 +605,18 @@ impl Pipelines {
         };
         let lit_layout = pipeline_layout("gi lit", &[Some(lit_layout), Some(&layout)]);
         let own_layout = pipeline_layout("gi", &[Some(&layout)]);
-        let pipeline = |module, layout, entry, formats: &[wgpu::TextureFormat]| {
+        let pipeline = |module, layout, entry, formats: &[horizon_gpu::TextureFormat]| {
             let targets: Vec<_> = formats.iter().map(|&format| Some(format.into())).collect();
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(layout),
-                vertex: wgpu::VertexState {
+                vertex: horizon_gpu::VertexState {
                     module,
                     entry_point: Some("vs_main"),
                     compilation_options: Default::default(),
                     buffers: &[],
                 },
-                fragment: Some(wgpu::FragmentState {
+                fragment: Some(horizon_gpu::FragmentState {
                     module,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
@@ -637,20 +637,20 @@ impl Pipelines {
             &|| pipeline(&own, &own_layout, "fs_resolve", &[LIGHT, MOMENTS]),
         ]);
         let empty = |label, format| {
-            let usage = wgpu::TextureUsages::TEXTURE_BINDING;
+            let usage = horizon_gpu::TextureUsages::TEXTURE_BINDING;
             super::make_target_texture(device, label, [1, 1], format, usage).1
         };
         Self {
-            uniforms: device.create_buffer(&wgpu::BufferDescriptor {
+            uniforms: device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("horizon-lighting-2d-gi-uniforms"),
                 size: SLOT * SLOTS,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+            sampler: device.create_sampler(&horizon_gpu::SamplerDescriptor {
                 label: Some("horizon-lighting-2d-gi-sampler"),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
+                mag_filter: horizon_gpu::FilterMode::Linear,
+                min_filter: horizon_gpu::FilterMode::Linear,
                 ..Default::default()
             }),
             no_light: empty("gi no light", LIGHT),
@@ -666,35 +666,35 @@ impl Pipelines {
 
     fn group(
         &self,
-        device: &wgpu::Device,
-        a: &wgpu::TextureView,
-        b: &wgpu::TextureView,
-        c: &wgpu::TextureView,
-        seeds: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
-        let view = |binding, view| wgpu::BindGroupEntry {
+        device: &horizon_gpu::Device,
+        a: &horizon_gpu::TextureView,
+        b: &horizon_gpu::TextureView,
+        c: &horizon_gpu::TextureView,
+        seeds: &horizon_gpu::TextureView,
+    ) -> horizon_gpu::BindGroup {
+        let view = |binding, view| horizon_gpu::BindGroupEntry {
             binding,
-            resource: wgpu::BindingResource::TextureView(view),
+            resource: horizon_gpu::BindingResource::TextureView(view),
         };
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("horizon-lighting-2d-gi-bg"),
             layout: &self.layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    resource: horizon_gpu::BindingResource::Buffer(horizon_gpu::BufferBinding {
                         buffer: &self.uniforms,
                         offset: 0,
-                        size: wgpu::BufferSize::new(size_of::<GpuGi>() as u64),
+                        size: horizon_gpu::BufferSize::new(size_of::<GpuGi>() as u64),
                     }),
                 },
                 view(1, a),
                 view(2, b),
                 view(3, c),
                 view(4, seeds),
-                wgpu::BindGroupEntry {
+                horizon_gpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: horizon_gpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         })

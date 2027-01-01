@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_nanite::gpu::{GpuEnvironment, GpuView, SKY_ATMOSPHERE, SKY_COLOR, SKY_COLOR_SHIFT, SUN_IS_MOON};
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 use super::{SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
 use crate::at_once::at_once;
@@ -102,41 +102,41 @@ pub(crate) const VARIANTS: u64 = 8;
 pub struct SkyMaps {
     generation: u64,
     /// The share of the sun's light that gets to a height, by the angle to it. White without an atmosphere.
-    pub transmittance: wgpu::TextureView,
+    pub transmittance: horizon_gpu::TextureView,
     /// Light by direction, see `sky_view_place`. Alpha is how much of `GpuSkyLight::ground` arrives with it.
-    pub sky_view: wgpu::TextureView,
+    pub sky_view: horizon_gpu::TextureView,
     /// The air before every point of the current view, a volume that `air_before` reads.
-    pub air: wgpu::TextureView,
+    pub air: horizon_gpu::TextureView,
     /// The sky and the ground by direction, see `sky_map_place`, blurred for rough surfaces in its lower levels.
-    pub sky_map: wgpu::TextureView,
+    pub sky_map: horizon_gpu::TextureView,
     /// One [`GpuSkyLight`], a uniform.
-    pub light: wgpu::Buffer,
+    pub light: horizon_gpu::Buffer,
     /// Linear, and clamped at the edges.
-    pub sampler: wgpu::Sampler,
+    pub sampler: horizon_gpu::Sampler,
 }
 
 impl SkyMaps {
     /// Of a world without a sky or a sun.
     pub fn empty(gpu: &Gpu) -> Self {
         let texel = |label, dimension| {
-            table(gpu, label, [1, 1, 1], 1, dimension, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default())
+            table(gpu, label, [1, 1, 1], 1, dimension, horizon_gpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default())
         };
-        let light = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let light = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("sky light"),
             size: size_of::<GpuSkyLight>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM
-                | wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::COPY_SRC,
+            usage: horizon_gpu::BufferUsages::UNIFORM
+                | horizon_gpu::BufferUsages::STORAGE
+                | horizon_gpu::BufferUsages::COPY_DST
+                | horizon_gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         Self {
             generation: 0,
-            transmittance: texel("no transmittance", wgpu::TextureDimension::D2),
-            sky_view: texel("plain sky view", wgpu::TextureDimension::D2),
-            air: table(gpu, "no air", [1, 1, 1], 1, wgpu::TextureDimension::D3, wgpu::TextureUsages::empty())
+            transmittance: texel("no transmittance", horizon_gpu::TextureDimension::D2),
+            sky_view: texel("plain sky view", horizon_gpu::TextureDimension::D2),
+            air: table(gpu, "no air", [1, 1, 1], 1, horizon_gpu::TextureDimension::D3, horizon_gpu::TextureUsages::empty())
                 .create_view(&Default::default()),
-            sky_map: texel("plain sky map", wgpu::TextureDimension::D2),
+            sky_map: texel("plain sky map", horizon_gpu::TextureDimension::D2),
             light,
             sampler: linear_sampler(gpu),
         }
@@ -156,16 +156,16 @@ impl SkyMaps {
     }
 
     /// Makes the single texels one colour. Their transmittance becomes white.
-    fn fill(&self, encoder: &mut wgpu::CommandEncoder, [r, g, b]: [f32; 3]) {
-        let sky = wgpu::Color { r: r.into(), g: g.into(), b: b.into(), a: 0.0 };
-        for (view, color) in [(&self.sky_view, sky), (&self.sky_map, sky), (&self.transmittance, wgpu::Color::WHITE)] {
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    fn fill(&self, encoder: &mut horizon_gpu::CommandEncoder, [r, g, b]: [f32; 3]) {
+        let sky = horizon_gpu::Color { r: r.into(), g: g.into(), b: b.into(), a: 0.0 };
+        for (view, color) in [(&self.sky_view, sky), (&self.sky_map, sky), (&self.transmittance, horizon_gpu::Color::WHITE)] {
+            encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("plain sky"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store },
+                    ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(color), store: horizon_gpu::StoreOp::Store },
                 })],
                 ..Default::default()
             });
@@ -173,12 +173,12 @@ impl SkyMaps {
     }
 }
 
-pub(crate) fn linear_sampler(gpu: &Gpu) -> wgpu::Sampler {
-    gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+pub(crate) fn linear_sampler(gpu: &Gpu) -> horizon_gpu::Sampler {
+    gpu.device.create_sampler(&horizon_gpu::SamplerDescriptor {
         label: Some("linear"),
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        mag_filter: horizon_gpu::FilterMode::Linear,
+        min_filter: horizon_gpu::FilterMode::Linear,
+        mipmap_filter: horizon_gpu::MipmapFilterMode::Linear,
         ..Default::default()
     })
 }
@@ -188,17 +188,17 @@ fn table(
     label: &str,
     [width, height, depth_or_array_layers]: [u32; 3],
     mip_level_count: u32,
-    dimension: wgpu::TextureDimension,
-    usage: wgpu::TextureUsages,
-) -> wgpu::Texture {
-    gpu.device.create_texture(&wgpu::TextureDescriptor {
+    dimension: horizon_gpu::TextureDimension,
+    usage: horizon_gpu::TextureUsages,
+) -> horizon_gpu::Texture {
+    gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers },
+        size: horizon_gpu::Extent3d { width, height, depth_or_array_layers },
         mip_level_count,
         sample_count: 1,
         dimension,
         format: TABLE_FORMAT,
-        usage: usage | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        usage: usage | horizon_gpu::TextureUsages::TEXTURE_BINDING | horizon_gpu::TextureUsages::COPY_SRC,
         view_formats: &[],
         texture_binding_view_dimension: None,
     })
@@ -207,13 +207,13 @@ fn table(
 #[test]
 fn streamed_daylight_buffers_match_the_atmosphere_shader() {
     let source = TABLES[SKY_VIEW].source();
-    let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    let module = horizon_gpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
     for (name, size, offset) in [
         ("SkyInputs", size_of::<SkyInputs>(), std::mem::offset_of!(SkyInputs, landscape)),
         ("SkyLight", size_of::<GpuSkyLight>(), std::mem::offset_of!(GpuSkyLight, landscape)),
     ] {
         let (_, ty) = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some(name)).unwrap();
-        let wgpu::naga::TypeInner::Struct { members, span } = &ty.inner else { panic!("{name}") };
+        let horizon_gpu::naga::TypeInner::Struct { members, span } = &ty.inner else { panic!("{name}") };
         let flag = members.iter().find(|member| member.name.as_deref() == Some("landscape")).unwrap();
         assert_eq!((*span as usize, flag.offset as usize), (size, offset), "{name}");
     }
@@ -225,7 +225,7 @@ const fn seen(binding: u32) -> BindGroupLayoutEntry {
     texture_smooth(binding, C, TextureViewDimension::D2)
 }
 const fn written(binding: u32, view_dimension: TextureViewDimension) -> BindGroupLayoutEntry {
-    let ty = wgpu::BindingType::StorageTexture {
+    let ty = horizon_gpu::BindingType::StorageTexture {
         access: StorageTextureAccess::WriteOnly,
         format: TABLE_FORMAT,
         view_dimension,
@@ -264,25 +264,25 @@ struct ViewGroups {
     generation: u64,
     inputs: Input,
     /// By stage.
-    groups: Vec<wgpu::BindGroup>,
+    groups: Vec<horizon_gpu::BindGroup>,
 }
 
 /// By place in [`TABLES`].
 struct Stages {
-    pipelines: Vec<wgpu::ComputePipeline>,
-    layouts: Vec<Vec<wgpu::BindGroupLayout>>,
+    pipelines: Vec<horizon_gpu::ComputePipeline>,
+    layouts: Vec<Vec<horizon_gpu::BindGroupLayout>>,
 }
 
 impl Stages {
     fn new(gpu: &Gpu) -> Self {
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("atmosphere.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(TABLES[0].source().into()),
+            source: horizon_gpu::ShaderSource::Wgsl(TABLES[0].source().into()),
         });
         let layouts: Vec<_> = TABLES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
         let pipelines = at_once(TABLES.len(), |at| {
             let (pass, layouts) = (&TABLES[at], &layouts[at]);
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
                 module: &module,
@@ -299,11 +299,11 @@ impl Stages {
 struct Tables {
     maps: SkyMaps,
     stages: Arc<OnceLock<Stages>>,
-    scattered: wgpu::TextureView,
+    scattered: horizon_gpu::TextureView,
     /// The sharp level of the sky map.
-    sharp: wgpu::TextureView,
+    sharp: horizon_gpu::TextureView,
     /// By stage, and for the blur by level.
-    outputs: Vec<Vec<wgpu::BindGroup>>,
+    outputs: Vec<Vec<horizon_gpu::BindGroup>>,
     views: Vec<Option<ViewGroups>>,
     /// Whether the tables that never change are there.
     made: bool,
@@ -312,15 +312,15 @@ struct Tables {
 impl Tables {
     fn new(gpu: &Gpu, plain: &SkyMaps, stages: &Arc<OnceLock<Stages>>) -> Self {
         let layouts = &stages.get_or_init(|| Stages::new(gpu)).layouts;
-        let written = wgpu::TextureUsages::STORAGE_BINDING;
+        let written = horizon_gpu::TextureUsages::STORAGE_BINDING;
         let flat = |label, [width, height]: [u32; 2], mips| {
-            table(gpu, label, [width, height, 1], mips, wgpu::TextureDimension::D2, written)
+            table(gpu, label, [width, height, 1], mips, horizon_gpu::TextureDimension::D2, written)
         };
-        let whole = |texture: &wgpu::Texture| texture.create_view(&Default::default());
+        let whole = |texture: &horizon_gpu::Texture| texture.create_view(&Default::default());
         let sky_map = flat("sky map", [SKY_MAP_SIZE; 2], SKY_MAP_LEVELS);
         let levels: Vec<_> = (0..SKY_MAP_LEVELS)
             .map(|level| {
-                sky_map.create_view(&wgpu::TextureViewDescriptor {
+                sky_map.create_view(&horizon_gpu::TextureViewDescriptor {
                     base_mip_level: level,
                     mip_level_count: Some(1),
                     ..Default::default()
@@ -331,12 +331,12 @@ impl Tables {
             generation: plain.generation + 1,
             transmittance: whole(&flat("transmittance", TRANSMITTANCE_SIZE, 1)),
             sky_view: whole(&flat("sky view", SKY_VIEW_SIZE, 1)),
-            air: whole(&table(gpu, "aerial perspective", [AIR_SIZE; 3], 1, wgpu::TextureDimension::D3, written)),
+            air: whole(&table(gpu, "aerial perspective", [AIR_SIZE; 3], 1, horizon_gpu::TextureDimension::D3, written)),
             sky_map: whole(&sky_map),
             ..plain.clone()
         };
         let scattered = whole(&flat("light scattered again", SCATTERED_SIZE, 1));
-        let to = |stage: usize, binding: u32, view: &wgpu::TextureView| {
+        let to = |stage: usize, binding: u32, view: &horizon_gpu::TextureView| {
             bind(gpu, "sky output", &layouts[stage][1], &[(binding, BindingResource::TextureView(view))])
         };
         let outputs = vec![
@@ -499,12 +499,12 @@ impl Atmosphere {
 }
 
 /// Puts bytes into a buffer at this place of the frame. `Queue::write_buffer` would do it before the whole frame.
-fn write(ctx: &mut FrameContext<'_>, buffer: &wgpu::Buffer, bytes: &[u8]) {
+fn write(ctx: &mut FrameContext<'_>, buffer: &horizon_gpu::Buffer, bytes: &[u8]) {
     let size = bytes.len() as u64;
-    let staging = ctx.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    let staging = ctx.gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
         label: Some("sky light upload"),
         size,
-        usage: wgpu::BufferUsages::COPY_SRC,
+        usage: horizon_gpu::BufferUsages::COPY_SRC,
         mapped_at_creation: true,
     });
     // It is mapped from the start, so this can't fail.

@@ -19,7 +19,7 @@ use glam::Mat4;
 use horizon_core::MonotonicClock;
 use horizon_graphics::ToneMap;
 use horizon_nanite::gpu::{TONE_ACES, TONE_NONE, TONE_REINHARD};
-use wgpu::{BindingResource, TextureUsages};
+use horizon_gpu::{BindingResource, TextureUsages};
 
 pub use self::passes::PASSES;
 use self::graded::{Graded, GradedView};
@@ -73,8 +73,8 @@ struct Images {
     /// A copy of the picture for the next frame's reflections, where TAA keeps none.
     kept: Option<Target>,
     /// One view a level, from half the size on. The way up has one less.
-    down: Vec<wgpu::TextureView>,
-    up: Vec<wgpu::TextureView>,
+    down: Vec<horizon_gpu::TextureView>,
+    up: Vec<horizon_gpu::TextureView>,
 }
 
 struct Occlusion {
@@ -88,20 +88,20 @@ struct Occlusion {
 /// Bind groups, which live as long as the images and everything outside of this folder that they name.
 struct Groups {
     made_for: [u64; 2],
-    occlusion: Option<wgpu::BindGroup>,
+    occlusion: Option<horizon_gpu::BindGroup>,
     /// The two passes after it, by the image of [`Occlusion::kept`] that is written.
-    smooth: Vec<[wgpu::BindGroup; 2]>,
+    smooth: Vec<[horizon_gpu::BindGroup; 2]>,
     /// By the history that is written.
-    resolve: Vec<wgpu::BindGroup>,
+    resolve: Vec<horizon_gpu::BindGroup>,
     /// By where the image is. Those of what a view doesn't have are missing.
-    bloom_first: [Option<wgpu::BindGroup>; BLURRED + 1],
-    count: [Option<wgpu::BindGroup>; BLURRED + 1],
-    draw: [Option<wgpu::BindGroup>; BLURRED + 1],
+    bloom_first: [Option<horizon_gpu::BindGroup>; BLURRED + 1],
+    count: [Option<horizon_gpu::BindGroup>; BLURRED + 1],
+    draw: [Option<horizon_gpu::BindGroup>; BLURRED + 1],
     /// From the second level on.
-    bloom_down: Vec<wgpu::BindGroup>,
+    bloom_down: Vec<horizon_gpu::BindGroup>,
     /// From the last level but one up to the first.
-    bloom_up: Vec<wgpu::BindGroup>,
-    adapt: wgpu::BindGroup,
+    bloom_up: Vec<horizon_gpu::BindGroup>,
+    adapt: horizon_gpu::BindGroup,
 }
 
 struct View {
@@ -110,7 +110,7 @@ struct View {
     occlusion_inputs: Input,
     inputs: Input,
     /// [`Counted`]
-    counted: wgpu::Buffer,
+    counted: horizon_gpu::Buffer,
     /// The frame that this view was last prepared in.
     frame: Option<u32>,
     /// The frame that wrote the newest history, and which one that is.
@@ -191,8 +191,8 @@ impl View {
 }
 
 struct Stage {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::ComputePipeline,
+    layout: horizon_gpu::BindGroupLayout,
+    pipeline: horizon_gpu::ComputePipeline,
 }
 
 impl Stage {
@@ -200,12 +200,12 @@ impl Stage {
     fn new(gpu: &Gpu, pass: &PassDesc, emptied: bool) -> Self {
         let device = &gpu.device;
         let layouts = pass.bind_group_layouts(device);
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some(pass.entry),
             layout: Some(&pass.pipeline_layout(device, &layouts)),
             module: &crate::trial::our_module(device, pass.module()),
             entry_point: Some(pass.entry),
-            compilation_options: wgpu::PipelineCompilationOptions {
+            compilation_options: horizon_gpu::PipelineCompilationOptions {
                 zero_initialize_workgroup_memory: emptied,
                 ..Default::default()
             },
@@ -216,7 +216,7 @@ impl Stage {
     }
 
     /// Dispatches it over an image of `size`.
-    fn run(&self, pass: &mut wgpu::ComputePass<'_>, group: &wgpu::BindGroup, size: [u32; 2]) {
+    fn run(&self, pass: &mut horizon_gpu::ComputePass<'_>, group: &horizon_gpu::BindGroup, size: [u32; 2]) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
@@ -224,19 +224,19 @@ impl Stage {
 }
 
 /// What draws over all of an image, such as a tone map over the layer.
-fn draw_stage(gpu: &Gpu, pass: &PassDesc, target: wgpu::ColorTargetState) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+fn draw_stage(gpu: &Gpu, pass: &PassDesc, target: horizon_gpu::ColorTargetState) -> (horizon_gpu::BindGroupLayout, horizon_gpu::RenderPipeline) {
     let device = &gpu.device;
     let (module, layouts) = (crate::trial::our_module(device, pass.module()), pass.bind_group_layouts(device));
-    let draw = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let draw = device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
         label: Some(pass.entry),
         layout: Some(&pass.pipeline_layout(device, &layouts)),
-        vertex: wgpu::VertexState {
+        vertex: horizon_gpu::VertexState {
             module: &module,
             entry_point: Some(pass.entry),
             compilation_options: Default::default(),
             buffers: &[],
         },
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(horizon_gpu::FragmentState {
             module: &module,
             entry_point: Some(pass.also[0]),
             compilation_options: Default::default(),
@@ -252,14 +252,14 @@ fn draw_stage(gpu: &Gpu, pass: &PassDesc, target: wgpu::ColorTargetState) -> (wg
     (layout, draw)
 }
 
-fn draw_layer(ctx: &mut FrameContext<'_>, draw: &wgpu::RenderPipeline, group: &wgpu::BindGroup) {
-    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+fn draw_layer(ctx: &mut FrameContext<'_>, draw: &horizon_gpu::RenderPipeline, group: &horizon_gpu::BindGroup) {
+    let mut pass = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
         label: Some("tone map"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
             view: &ctx.targets.layer.view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::BLACK), store: horizon_gpu::StoreOp::Store },
         })],
         ..Default::default()
     });
@@ -271,9 +271,9 @@ fn draw_layer(ctx: &mut FrameContext<'_>, draw: &wgpu::RenderPipeline, group: &w
 pub struct Post {
     /// The compute passes, in the order of [`PASSES`].
     stages: Vec<Stage>,
-    draw_layout: wgpu::BindGroupLayout,
-    draw: wgpu::RenderPipeline,
-    sampler: wgpu::Sampler,
+    draw_layout: horizon_gpu::BindGroupLayout,
+    draw: horizon_gpu::RenderPipeline,
+    sampler: horizon_gpu::Sampler,
     black: Target,
     /// In the order of [`PASSES`], from [`LENS_FIRST`] on.
     lens: Late<Vec<Stage>>,
@@ -448,7 +448,7 @@ impl Post {
             };
             vec![one(0), one(1)]
         });
-        let resolve = |histories: [&wgpu::TextureView; 2]| {
+        let resolve = |histories: [&horizon_gpu::TextureView; 2]| {
             let one = |written: usize| {
                 let entries = [
                     (0, targets.uniform.as_entire_binding()),
@@ -467,7 +467,7 @@ impl Post {
             };
             vec![one(0), one(1)]
         };
-        let level = |pass: usize, source: &wgpu::TextureView, written: &wgpu::TextureView| {
+        let level = |pass: usize, source: &horizon_gpu::TextureView, written: &horizon_gpu::TextureView| {
             let entries = [
                 (0, inputs.clone()),
                 (1, counted.clone()),
@@ -488,7 +488,7 @@ impl Post {
             make(BLOOM_UP, &entries)
         };
         let glow = images.glow().unwrap_or(&self.black.view);
-        let draw = |picture: &wgpu::TextureView| {
+        let draw = |picture: &horizon_gpu::TextureView| {
             let entries = [
                 (0, inputs.clone()),
                 (1, counted.clone()),
@@ -498,7 +498,7 @@ impl Post {
             ];
             bind(gpu, "tone map", &self.draw_layout, &entries)
         };
-        let count = |picture: &wgpu::TextureView| {
+        let count = |picture: &horizon_gpu::TextureView| {
             make(COUNT, &[(0, inputs.clone()), (1, counted.clone()), (2, Texture(picture)), (4, depth.clone())])
         };
         let places = [0, 1, HDR, FOCUSED, BLURRED];
@@ -633,7 +633,7 @@ impl Post {
         draw_layer(ctx, &self.draw, group);
     }
 
-    fn run(&self, pass: &mut wgpu::ComputePass<'_>, stage: usize, group: &wgpu::BindGroup, size: [u32; 2]) {
+    fn run(&self, pass: &mut horizon_gpu::ComputePass<'_>, stage: usize, group: &horizon_gpu::BindGroup, size: [u32; 2]) {
         self.stages[stage].run(pass, group, size);
     }
 }
@@ -652,12 +652,12 @@ impl Images {
         let history = taa.then(|| [(); 2].map(|_| target("TAA history", size, HDR_FORMAT)));
         let first = size.map(|v| (v / 2).max(1));
         let levels = if bloom { BLOOM_LEVELS.min(first[0].max(first[1]).ilog2() + 1) } else { 0 };
-        let pyramid = |label: &str, levels: u32| -> Vec<wgpu::TextureView> {
+        let pyramid = |label: &str, levels: u32| -> Vec<horizon_gpu::TextureView> {
             if levels == 0 {
                 return vec![];
             }
             let whole = Target::new(gpu, label, first, levels, HDR_FORMAT, TextureUsages::STORAGE_BINDING);
-            let level = |base_mip_level| wgpu::TextureViewDescriptor {
+            let level = |base_mip_level| horizon_gpu::TextureViewDescriptor {
                 label: Some(label),
                 base_mip_level,
                 mip_level_count: Some(1),
@@ -670,11 +670,11 @@ impl Images {
     }
 
     /// The history at this place.
-    fn picture(&self, at: usize) -> Option<&wgpu::TextureView> {
+    fn picture(&self, at: usize) -> Option<&horizon_gpu::TextureView> {
         Some(&self.history.as_ref()?.get(at)?.view)
     }
     /// The glow of all sizes together.
-    fn glow(&self) -> Option<&wgpu::TextureView> {
+    fn glow(&self) -> Option<&horizon_gpu::TextureView> {
         self.up.first().or(self.down.first())
     }
 }

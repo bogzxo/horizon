@@ -4,10 +4,10 @@
 //! times are in [`Stats3D::gpu_parts`](crate::Stats3D::gpu_parts) and cost nothing while nobody measures.
 
 /// Writes the time at which all work before it is done. An empty compute pass can do that on every device that has timestamps.
-pub fn mark(encoder: &mut wgpu::CommandEncoder, queries: &wgpu::QuerySet, at: u32) {
-    encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+pub fn mark(encoder: &mut horizon_gpu::CommandEncoder, queries: &horizon_gpu::QuerySet, at: u32) {
+    encoder.begin_compute_pass(&horizon_gpu::ComputePassDescriptor {
         label: None,
-        timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+        timestamp_writes: Some(horizon_gpu::ComputePassTimestampWrites {
             query_set: queries,
             beginning_of_pass_write_index: Some(at),
             end_of_pass_write_index: None,
@@ -17,7 +17,7 @@ pub fn mark(encoder: &mut wgpu::CommandEncoder, queries: &wgpu::QuerySet, at: u3
 
 /// The pieces of one view while it is recorded.
 pub struct Parts {
-    pub queries: wgpu::QuerySet,
+    pub queries: horizon_gpu::QuerySet,
     /// Where the time of the first piece goes, and how many there may be.
     pub first: u32,
     pub most: usize,
@@ -28,7 +28,7 @@ pub struct Parts {
 }
 
 impl Parts {
-    pub fn end(&mut self, encoder: &mut wgpu::CommandEncoder, name: &'static str) {
+    pub fn end(&mut self, encoder: &mut horizon_gpu::CommandEncoder, name: &'static str) {
         if self.found.len() < self.most {
             mark(encoder, &self.queries, self.first + self.found.len() as u32);
             self.found.push((self.step, name));

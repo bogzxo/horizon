@@ -3,7 +3,7 @@
 use bytemuck::{Pod, Zeroable};
 use horizon_graphics::TONE_MAP_WGSL;
 use horizon_nanite::gpu::GpuView;
-use wgpu::{
+use horizon_gpu::{
     BindGroupLayoutEntry, BindingType, ShaderStages, StorageTextureAccess, TextureFormat, TextureSampleType, TextureViewDimension,
 };
 

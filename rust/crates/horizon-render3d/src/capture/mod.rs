@@ -9,7 +9,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec2, Vec3};
 use horizon_core::diagnostics::SlowRender;
 use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView, VIEW_OF_PROBE};
-use wgpu::{BindingResource, ShaderStages, TextureViewDimension};
+use horizon_gpu::{BindingResource, ShaderStages, TextureViewDimension};
 
 use crate::at_once::join;
 use crate::frame::{ArgsStep, Commands, FrameContext, Occlusion, Passes, Step};
@@ -94,7 +94,7 @@ impl Skies {
     }
 
     /// Takes over the numbers of this sky.
-    fn follow(&self, encoder: &mut wgpu::CommandEncoder, sky: &SkyMaps) {
+    fn follow(&self, encoder: &mut horizon_gpu::CommandEncoder, sky: &SkyMaps) {
         use std::mem::offset_of;
         let (sun, ground) = (offset_of!(GpuSkyLight, sun), offset_of!(GpuSkyLight, ground));
         let (outer, sh) = (offset_of!(GpuSkyLight, outer), offset_of!(GpuSkyLight, sh));
@@ -179,8 +179,8 @@ pub struct Studio<'a> {
 /// The pipelines of the faces for the light probes. They stay when the scene is another one.
 #[derive(Clone)]
 pub struct Gather {
-    layouts: Vec<wgpu::BindGroupLayout>,
-    pipeline: wgpu::ComputePipeline,
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
+    pipeline: horizon_gpu::ComputePipeline,
     /// Made without waiting for the first pane. A probe that doesn't know of one keeps the light of the room behind it.
     panes: panes::Stages,
 }
@@ -190,11 +190,11 @@ impl Gather {
         let pass = &FACE;
         let layouts = pass.bind_group_layouts(&gpu.device);
         let gather = || {
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
                 label: Some(pass.entry),
-                source: wgpu::ShaderSource::Wgsl(pass.source().into()),
+                source: horizon_gpu::ShaderSource::Wgsl(pass.source().into()),
             });
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
                 module: &module,
@@ -215,19 +215,19 @@ pub struct Capture {
     gather: Option<Gather>,
     targets: ViewResources,
     /// The faces that are not submitted yet.
-    encoder: Option<wgpu::CommandEncoder>,
-    face: wgpu::Buffer,
+    encoder: Option<horizon_gpu::CommandEncoder>,
+    face: horizon_gpu::Buffer,
     /// What `cs_face` leaves of all six faces.
-    pub faces: wgpu::Buffer,
+    pub faces: horizon_gpu::Buffer,
     lights: Vec<GpuLight>,
     /// Where the window panes are, once a world has glass, and what stands for them before.
     panes: Option<Panes>,
-    no_panes: wgpu::TextureView,
+    no_panes: horizon_gpu::TextureView,
     skies: Option<Skies>,
     /// With the generations of the scene, the targets and the sky, and whether there are panes.
-    groups: Option<([u64; 4], [wgpu::BindGroup; 3])>,
+    groups: Option<([u64; 4], [horizon_gpu::BindGroup; 3])>,
     /// Gets a mark ahead of the next face, which is the first of a frame, and one behind each submission. Then the first one is there.
-    pub marks: Option<(wgpu::QuerySet, bool)>,
+    pub marks: Option<(horizon_gpu::QuerySet, bool)>,
 }
 
 impl Capture {
@@ -241,7 +241,7 @@ impl Capture {
         // No view of the world ever has this generation.
         let mut targets = ViewResources::new(gpu, [side; 2], (1 << 63) + ((slot as u64) << 32));
         targets.capture = true;
-        targets.belt = Some(wgpu::util::StagingBelt::new(gpu.device.clone(), BELT));
+        targets.belt = Some(horizon_gpu::util::StagingBelt::new(gpu.device.clone(), BELT));
         Self {
             slot,
             gather: None,
@@ -267,7 +267,7 @@ impl Capture {
         place: Vec3,
         face: u32,
         lit: Lit<'_>,
-        finish: impl FnOnce(&mut wgpu::CommandEncoder, &SceneResources, &ViewResources),
+        finish: impl FnOnce(&mut horizon_gpu::CommandEncoder, &SceneResources, &ViewResources),
     ) {
         let side = self.targets.size[0];
         let Studio { gpu, scene, passes, world, lamps, frame } = studio;
@@ -306,7 +306,7 @@ impl Capture {
         // With a frame number that stays, the noise of the shadows is the same in every face.
         let still = GpuView { frame: 0, ..uniform };
         let label = Some("cube faces");
-        let new = || gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label });
+        let new = || gpu.device.create_command_encoder(&horizon_gpu::CommandEncoderDescriptor { label });
         let mut encoder = self.encoder.take().unwrap_or_else(new);
         if let Some((queries, began)) = &mut self.marks
             && !std::mem::replace(began, true)
@@ -436,12 +436,12 @@ impl Capture {
 /// The bind groups of `cs_face`.
 fn groups_of(
     gpu: &Gpu,
-    layouts: &[wgpu::BindGroupLayout],
+    layouts: &[horizon_gpu::BindGroupLayout],
     scene: &SceneResources,
     targets: &ViewResources,
-    [face, faces]: [&wgpu::Buffer; 2],
-    panes: &wgpu::TextureView,
-) -> [wgpu::BindGroup; 3] {
+    [face, faces]: [&horizon_gpu::Buffer; 2],
+    panes: &horizon_gpu::TextureView,
+) -> [horizon_gpu::BindGroup; 3] {
     use BindingResource::{Sampler, TextureView};
     let make = |group: usize, entries: &[(u32, BindingResource<'_>)]| bind(gpu, "cube face", &layouts[group], entries);
     let geometry = [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
@@ -474,13 +474,13 @@ fn groups_of(
 
 /// Makes the image of a face black before it is lit by the next part.
 fn clear(ctx: &mut FrameContext<'_>) {
-    ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
         label: Some("no light"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
             view: &ctx.targets.hdr.view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT), store: horizon_gpu::StoreOp::Store },
         })],
         ..Default::default()
     });

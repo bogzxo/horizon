@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use wgpu::{BindGroup, BindingResource, TextureFormat, TextureUsages, TextureView};
+use horizon_gpu::{BindGroup, BindingResource, TextureFormat, TextureUsages, TextureView};
 
 use super::passes::*;
 use super::{BLURRED, Post, Stage, View, curve, draw_stage, white};
@@ -30,8 +30,8 @@ fn shows_dirt(settings: &Settings3D) -> bool {
 /// What all views share.
 pub(super) struct Graded {
     bake: Stage,
-    layout: wgpu::BindGroupLayout,
-    draw: wgpu::RenderPipeline,
+    layout: horizon_gpu::BindGroupLayout,
+    draw: horizon_gpu::RenderPipeline,
     /// Every table and mask that somebody still has.
     tables: Vec<(Arc<ColorTable>, TextureView)>,
     masks: Vec<(Mask, TextureView)>,
@@ -67,7 +67,7 @@ impl Graded {
         gpu.queue.write_texture(
             texture.as_image_copy(),
             bytemuck::cast_slice(&texels),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 8), rows_per_image: Some(side) },
+            horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 8), rows_per_image: Some(side) },
             texture.size(),
         );
         let view = texture.create_view(&Default::default());
@@ -85,7 +85,7 @@ impl Graded {
         gpu.queue.write_texture(
             made.texture.as_image_copy(),
             one.0.shades(),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0]), rows_per_image: Some(size[1]) },
+            horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0]), rows_per_image: Some(size[1]) },
             made.texture.size(),
         );
         self.masks.push((one.clone(), made.view.clone()));
@@ -93,13 +93,13 @@ impl Graded {
     }
 }
 
-fn cube(gpu: &Gpu, label: &str, side: u32, usage: TextureUsages) -> wgpu::Texture {
-    gpu.device.create_texture(&wgpu::TextureDescriptor {
+fn cube(gpu: &Gpu, label: &str, side: u32, usage: TextureUsages) -> horizon_gpu::Texture {
+    gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: side },
+        size: horizon_gpu::Extent3d { width: side, height: side, depth_or_array_layers: side },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
+        dimension: horizon_gpu::TextureDimension::D3,
         format: HDR_FORMAT,
         usage: usage | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],

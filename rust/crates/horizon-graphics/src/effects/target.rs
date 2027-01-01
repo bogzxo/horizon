@@ -9,8 +9,8 @@
 use crate::{GraphicsDevice, GraphicsError};
 
 pub(crate) struct EffectTexture {
-    _texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    _texture: horizon_gpu::Texture,
+    view: horizon_gpu::TextureView,
     size: [u32; 2],
 }
 
@@ -19,22 +19,22 @@ impl EffectTexture {
         gpu: &GraphicsDevice,
         width: u32,
         height: u32,
-        format: wgpu::TextureFormat,
+        format: horizon_gpu::TextureFormat,
         label: &str,
     ) -> Result<Self, GraphicsError> {
         gpu.check_size(width, height)?;
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d {
+            size: horizon_gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: horizon_gpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: horizon_gpu::TextureUsages::RENDER_ATTACHMENT | horizon_gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -46,7 +46,7 @@ impl EffectTexture {
         })
     }
 
-    pub(crate) fn view(&self) -> &wgpu::TextureView {
+    pub(crate) fn view(&self) -> &horizon_gpu::TextureView {
         &self.view
     }
 

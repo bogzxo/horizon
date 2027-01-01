@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use horizon_nanite::gpu::{GpuLight, SUN_SHADOWS};
-use wgpu::util::DownloadBuffer;
+use horizon_gpu::util::DownloadBuffer;
 
 use crate::resources::Gpu;
 use crate::{Camera, RenderWorld3D};
@@ -82,7 +82,7 @@ impl Still {
     }
 
     /// Whether this frame needs no passes. `clock` is the last recorded frame, and `calm` the word of `state` that counts.
-    pub fn rests(&mut self, gpu: &Gpu, calm: wgpu::BufferSlice<'_>, clock: u32) -> bool {
+    pub fn rests(&mut self, gpu: &Gpu, calm: horizon_gpu::BufferSlice<'_>, clock: u32) -> bool {
         if self.asked != clock {
             self.asked = clock;
             let answer = self.answer.clone();

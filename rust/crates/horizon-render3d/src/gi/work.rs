@@ -542,7 +542,7 @@ const FAILED: u8 = 3;
 
 /// Answers on their way to the processor.
 struct Copy {
-    buffer: wgpu::Buffer,
+    buffer: horizon_gpu::Buffer,
     state: Arc<AtomicU8>,
     probes: Vec<u32>,
     /// The first of them was begun in an earlier frame.
@@ -648,10 +648,10 @@ pub struct Work {
     capture: Capture,
     /// By place in `PASSES`, from `LIGHT` on.
     stages: [Stage; 3],
-    gather: wgpu::Buffer,
-    answers: wgpu::Buffer,
+    gather: horizon_gpu::Buffer,
+    answers: horizon_gpu::Buffer,
     /// The pages that each face of the current probe misses, and those of all probes that `answers` is about.
-    asked: [wgpu::Buffer; 2],
+    asked: [horizon_gpu::Buffer; 2],
     copies: Vec<Copy>,
     probes: Vec<Probe>,
     /// By probe, how far it saw when it was drawn last.
@@ -666,7 +666,7 @@ pub struct Work {
     spreads: bool,
     made_for: Vec<LightProbeVolume>,
     /// The generation of the field that the groups belong to.
-    groups: Option<(u64, [wgpu::BindGroup; 3])>,
+    groups: Option<(u64, [horizon_gpu::BindGroup; 3])>,
     /// The probe whose faces are being drawn, and the next of them.
     current: Option<(u32, u32)>,
     /// Those with [`Probe::first`] that wait to be drawn, by their metres to what changed. The last one is the next.
@@ -1472,7 +1472,7 @@ impl Work {
         if !self.has_unsaved() || !saves(passes) {
             return;
         }
-        let how = wgpu::PollType::Wait { submission_index: None, timeout: Some(LAST_WAIT) };
+        let how = horizon_gpu::PollType::Wait { submission_index: None, timeout: Some(LAST_WAIT) };
         let wait = || _ = horizon_graphics::poll(&gpu.device, how.clone());
         wait();
         self.receive(gpu, passes);
@@ -1730,7 +1730,7 @@ impl Work {
         }
         if self.groups.as_ref().is_none_or(|(made_for, _)| *made_for != field.generation) {
             let own = [
-                (2, wgpu::BindingResource::TextureView(&field.light.view)),
+                (2, horizon_gpu::BindingResource::TextureView(&field.light.view)),
                 (3, field.sight.as_entire_binding()),
                 (4, self.answers.as_entire_binding()),
             ];
@@ -1751,7 +1751,7 @@ impl Work {
             let (true, Some((_, groups))) = (last, groups) else { return };
             encoder.copy_buffer_to_buffer(asked, 0, all_asked, u64::from(slot) * asked.size(), asked.size());
             let mut pass =
-                encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light probe"), timestamp_writes: None });
+                encoder.begin_compute_pass(&horizon_gpu::ComputePassDescriptor { label: Some("light probe"), timestamp_writes: None });
             // The bits take an invocation for each word of 8 cells. Without light only the place is asked for.
             for (at, workgroups) in [1, 16, 1].into_iter().enumerate().skip(if lit { 0 } else { 2 }) {
                 pass.set_pipeline(&stages[at].pipeline);
@@ -1800,10 +1800,10 @@ impl Work {
         free.or_else(|| {
             (self.copies.len() < 4).then(|| {
                 self.copies.push(Copy {
-                    buffer: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    buffer: gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                         label: Some("answers on their way back"),
                         size: self.answers.size() + self.asked[1].size(),
-                        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                        usage: horizon_gpu::BufferUsages::MAP_READ | horizon_gpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     }),
                     state: Arc::new(AtomicU8::new(FREE)),
@@ -1826,14 +1826,14 @@ impl Work {
         gpu.queue.submit([encoder.finish()]);
         copy.state.store(MAPPING, Ordering::Release);
         let state = copy.state.clone();
-        copy.buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+        copy.buffer.map_async(horizon_gpu::MapMode::Read, .., move |result| {
             state.store(if result.is_ok() { READY } else { FAILED }, Ordering::Release);
         });
     }
 
     /// Takes in what is known of the probes that were drawn, and asks for the pages that they missed.
     fn receive(&mut self, gpu: &Gpu, passes: &mut Passes) {
-        let _ = horizon_graphics::poll(&gpu.device, wgpu::PollType::Poll);
+        let _ = horizon_graphics::poll(&gpu.device, horizon_gpu::PollType::Poll);
         for copy in &mut self.copies {
             let state = copy.state.load(Ordering::Acquire);
             if state == FREE || state == MAPPING {

@@ -459,7 +459,7 @@ fn dark_glass_has_a_motion_of_its_own() {
             stage.world.instances[2].prev_world[0][3] -= 0.1;
             stage.shoot(&rig);
             let encoder = rig.device.encoder("motion of glass");
-            let motion = rig.read(encoder, &[(&stage.targets.motion.texture, wgpu::TextureAspect::All, 1)]).remove(0);
+            let motion = rig.read(encoder, &[(&stage.targets.motion.texture, horizon_gpu::TextureAspect::All, 1)]).remove(0);
             let middle = motion[(SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) as usize];
             let [x, y] = [crate::light::tests::half(middle & 0xffff), crate::light::tests::half(middle >> 16)];
             let crate::Projection3D::Perspective { fov } = stage.world.views[0].camera.projection else { panic!("only perspective") };

@@ -1,6 +1,6 @@
 //! What an adapter offers to the 3D renderer beyond core WebGPU, and what a device is asked for.
 
-use wgpu::{Features, Limits};
+use horizon_gpu::{Features, Limits};
 
 const MIB: u64 = 1 << 20;
 
@@ -118,14 +118,14 @@ impl Caps3D {
     ///
     /// On Metal mesh shaders and 64-bit atomics are off until the renderer of today has run with them on a Mac.
     /// `HORIZON_METAL_MESH=1` turns them on.
-    pub fn that_work_on(self, backend: wgpu::Backend, kind: wgpu::DeviceType) -> Self {
+    pub fn that_work_on(self, backend: horizon_gpu::Backend, kind: horizon_gpu::DeviceType) -> Self {
         self.that_work_with(backend, kind, std::env::var("HORIZON_METAL_MESH").is_ok_and(|on| on == "1"))
     }
 
-    fn that_work_with(mut self, backend: wgpu::Backend, kind: wgpu::DeviceType, metal_mesh: bool) -> Self {
-        self.bc &= backend != wgpu::Backend::BrowserWebGpu || kind != wgpu::DeviceType::Cpu;
-        self.mesh_shaders &= backend != wgpu::Backend::Vulkan || kind != wgpu::DeviceType::Cpu;
-        if backend == wgpu::Backend::Metal && !metal_mesh {
+    fn that_work_with(mut self, backend: horizon_gpu::Backend, kind: horizon_gpu::DeviceType, metal_mesh: bool) -> Self {
+        self.bc &= backend != horizon_gpu::Backend::BrowserWebGpu || kind != horizon_gpu::DeviceType::Cpu;
+        self.mesh_shaders &= backend != horizon_gpu::Backend::Vulkan || kind != horizon_gpu::DeviceType::Cpu;
+        if backend == horizon_gpu::Backend::Metal && !metal_mesh {
             (self.mesh_shaders, self.int64_buffer, self.int64_texture) = (false, false, false);
         }
         self
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_software_adapter_of_a_browser_gets_no_blocks() {
-        use wgpu::{Backend, DeviceType};
+        use horizon_gpu::{Backend, DeviceType};
         let bc = |backend, kind| Caps3D::ALL.that_work_on(backend, kind).bc;
         assert!(!bc(Backend::BrowserWebGpu, DeviceType::Cpu));
         assert!(bc(Backend::BrowserWebGpu, DeviceType::Other));
@@ -246,7 +246,7 @@ mod tests {
     /// Vertex pulling with 64-bit atomics would be a third way to draw on a Mac, so both go together.
     #[test]
     fn metal_has_mesh_shaders_and_64_bits_only_when_asked() {
-        use wgpu::{Backend, DeviceType};
+        use horizon_gpu::{Backend, DeviceType};
         let on = |backend, asked| Caps3D::ALL.that_work_with(backend, DeviceType::IntegratedGpu, asked);
         let plain = Caps3D { mesh_shaders: false, int64_buffer: false, int64_texture: false, ..Caps3D::ALL };
         assert_eq!(on(Backend::Metal, false), plain);
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn vulkan_on_the_cpu_draws_without_mesh_shaders() {
-        use wgpu::{Backend, DeviceType};
+        use horizon_gpu::{Backend, DeviceType};
         let raster = |backend, kind| Caps3D::ALL.that_work_on(backend, kind).raster();
         assert_eq!(raster(Backend::Vulkan, DeviceType::Cpu), (HardwareRaster::VertexPulling, SoftwareRaster::S64));
         for (backend, kind) in [(Backend::Vulkan, DeviceType::DiscreteGpu), (Backend::Dx12, DeviceType::Cpu)] {

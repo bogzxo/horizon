@@ -1,6 +1,6 @@
 //! Keeps the shaders of DX12 between the starts of a program. DirectX's compiler needs 15 seconds for those of a 3D
 //! scene and does nothing the second time that it didn't do the first, but wgpu forgets them when the program ends.
-//! `vendor/wgpu-hal` asks here before it compiles.
+//! `vendor/horizon-drivers` asks here before it compiles.
 //!
 //! Every program that is made with the engine shares one folder. A published game brings its shaders along, so that its
 //! first start has them as well: [`recent`] gives them to whoever publishes, and [`ship`] takes them back in the game.
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use wgpu::hal::dx12::{SHADER_STORE, ShaderRequest, ShaderStore};
+use horizon_gpu::{SHADER_STORE, ShaderRequest, ShaderStore};
 
 /// Where a published game has what [`recent`] gave.
 pub const IN_A_PACK: &str = "__hpak__/shaders.dxil";
@@ -20,8 +20,8 @@ pub const IN_A_PACK: &str = "__hpak__/shaders.dxil";
 pub const BESIDE: &str = "shaders.dxil";
 
 const KIND: &str = "dxil";
-/// Goes up when the vendored wgpu-hal hands DXC other arguments.
-const VERSION: &[u8] = b"wgpu-hal 31.0.1, 1";
+/// Goes up when the native driver hands DXC other arguments.
+const VERSION: &[u8] = b"Horizon DXIL 1";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// What nobody has used for so long goes.
 const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);

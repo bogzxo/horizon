@@ -28,11 +28,11 @@ impl TargetFormat {
     pub const ALL: [Self; 3] = [Self::Rgba8, Self::Rgba16Float, Self::Rgb10A2];
 
     /// The underlying WebGPU texture format.
-    pub const fn texture_format(self) -> wgpu::TextureFormat {
+    pub const fn texture_format(self) -> horizon_gpu::TextureFormat {
         match self {
-            Self::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
-            Self::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
-            Self::Rgb10A2 => wgpu::TextureFormat::Rgb10a2Unorm,
+            Self::Rgba8 => horizon_gpu::TextureFormat::Rgba8Unorm,
+            Self::Rgba16Float => horizon_gpu::TextureFormat::Rgba16Float,
+            Self::Rgb10A2 => horizon_gpu::TextureFormat::Rgb10a2Unorm,
         }
     }
 
@@ -59,11 +59,11 @@ impl TargetFormat {
     }
 
     /// Returns the target format for one of the three supported WebGPU texture formats.
-    pub fn from_texture_format(format: wgpu::TextureFormat) -> Option<Self> {
+    pub fn from_texture_format(format: horizon_gpu::TextureFormat) -> Option<Self> {
         match format {
-            wgpu::TextureFormat::Rgba8Unorm => Some(Self::Rgba8),
-            wgpu::TextureFormat::Rgba16Float => Some(Self::Rgba16Float),
-            wgpu::TextureFormat::Rgb10a2Unorm => Some(Self::Rgb10A2),
+            horizon_gpu::TextureFormat::Rgba8Unorm => Some(Self::Rgba8),
+            horizon_gpu::TextureFormat::Rgba16Float => Some(Self::Rgba16Float),
+            horizon_gpu::TextureFormat::Rgb10a2Unorm => Some(Self::Rgb10A2),
             _ => None,
         }
     }
@@ -71,10 +71,10 @@ impl TargetFormat {
 
 /// Whether an adapter's format features allow every usage a render target needs: rendering,
 /// sampling and copying out for readback.
-pub(crate) fn supported_by_features(features: wgpu::TextureFormatFeatures) -> bool {
-    let required = wgpu::TextureUsages::RENDER_ATTACHMENT
-        | wgpu::TextureUsages::COPY_SRC
-        | wgpu::TextureUsages::TEXTURE_BINDING;
+pub(crate) fn supported_by_features(features: horizon_gpu::TextureFormatFeatures) -> bool {
+    let required = horizon_gpu::TextureUsages::RENDER_ATTACHMENT
+        | horizon_gpu::TextureUsages::COPY_SRC
+        | horizon_gpu::TextureUsages::TEXTURE_BINDING;
     features.allowed_usages.contains(required)
 }
 

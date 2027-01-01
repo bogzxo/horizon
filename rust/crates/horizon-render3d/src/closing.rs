@@ -9,7 +9,7 @@
 //!
 //! With `hand_early` in [`trial`](crate::trial) they go one after the other, each as soon as it is closed. The card begins with the
 //! first while the others are still being closed. None goes before the whole frame is recorded, because what
-//! [`Queue::write_buffer`](wgpu::Queue::write_buffer) writes has to be there before the first of them.
+//! [`Queue::write_buffer`](horizon_gpu::Queue::write_buffer) writes has to be there before the first of them.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -19,10 +19,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use crate::resources::Gpu;
 
 enum State {
-    Open(wgpu::CommandEncoder),
+    Open(horizon_gpu::CommandEncoder),
     /// Somebody is closing it, or has fetched it.
     Taken,
-    Closed(wgpu::CommandBuffer),
+    Closed(horizon_gpu::CommandBuffer),
     Failed(Box<dyn Any + Send>),
 }
 
@@ -44,7 +44,7 @@ impl Part {
             other => return *state = other,
         };
         drop(state);
-        // A program may panic on an error of wgpu, and then nobody may wait for ever.
+        // A program may panic on an error of horizon_gpu, and then nobody may wait for ever.
         let closed = catch_unwind(AssertUnwindSafe(|| encoder.finish()));
         *self.state() = closed.map_or_else(State::Failed, State::Closed);
         self.closed.notify_all();
@@ -59,7 +59,7 @@ impl Part {
     }
 
     /// The commands, once they are closed.
-    fn fetch(&self) -> wgpu::CommandBuffer {
+    fn fetch(&self) -> horizon_gpu::CommandBuffer {
         self.close();
         let mut state = self.state();
         loop {
@@ -91,7 +91,7 @@ impl Closing {
     const THREADS: usize = 2;
 
     /// Ends a part here. The encoder goes on empty.
-    pub fn cut(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+    pub fn cut(&mut self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.threads.is_empty() {
             self.threads.extend((0..Self::THREADS).filter_map(|_| thread()));
@@ -104,8 +104,8 @@ impl Closing {
         }
     }
 
-    fn take(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> Arc<Part> {
-        let empty = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("3D, another part") });
+    fn take(&mut self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder) -> Arc<Part> {
+        let empty = gpu.device.create_command_encoder(&horizon_gpu::CommandEncoderDescriptor { label: Some("3D, another part") });
         let state = Mutex::new(State::Open(std::mem::replace(encoder, empty)));
         let part = Arc::new(Part { state, closed: Condvar::new() });
         self.parts.push(part.clone());
@@ -113,7 +113,7 @@ impl Closing {
     }
 
     /// Submits all parts and what was recorded since the last cut. Without a cut nothing happens, and the caller submits it all.
-    pub fn submit(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+    pub fn submit(&mut self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder) {
         self.parts_before = 0;
         if self.parts.is_empty() {
             return;

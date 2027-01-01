@@ -15,15 +15,15 @@ fn close(actual: f32, expected: f32, tolerance: f32) {
 
 #[test]
 fn target_formats_map_to_core_webgpu_formats_and_sizes() {
-    assert_eq!(RenderTarget::FORMAT, wgpu::TextureFormat::Rgba8Unorm);
+    assert_eq!(RenderTarget::FORMAT, horizon_gpu::TextureFormat::Rgba8Unorm);
     assert_eq!(TargetFormat::Rgba8.texture_format(), RenderTarget::FORMAT);
     assert_eq!(
         TargetFormat::Rgba16Float.texture_format(),
-        wgpu::TextureFormat::Rgba16Float
+        horizon_gpu::TextureFormat::Rgba16Float
     );
     assert_eq!(
         TargetFormat::Rgb10A2.texture_format(),
-        wgpu::TextureFormat::Rgb10a2Unorm
+        horizon_gpu::TextureFormat::Rgb10a2Unorm
     );
 
     assert_eq!(TargetFormat::ALL.len(), 3);
@@ -44,24 +44,24 @@ fn target_formats_map_to_core_webgpu_formats_and_sizes() {
         );
     }
     assert_eq!(
-        TargetFormat::from_texture_format(wgpu::TextureFormat::Rgba8UnormSrgb),
+        TargetFormat::from_texture_format(horizon_gpu::TextureFormat::Rgba8UnormSrgb),
         None
     );
     assert_eq!(
-        TargetFormat::from_texture_format(wgpu::TextureFormat::Bgra8Unorm),
+        TargetFormat::from_texture_format(horizon_gpu::TextureFormat::Bgra8Unorm),
         None
     );
 }
 
 #[test]
 fn target_formats_are_renderable_readable_and_sampleable_with_core_features() {
-    let required = wgpu::TextureUsages::RENDER_ATTACHMENT
-        | wgpu::TextureUsages::COPY_SRC
-        | wgpu::TextureUsages::TEXTURE_BINDING;
+    let required = horizon_gpu::TextureUsages::RENDER_ATTACHMENT
+        | horizon_gpu::TextureUsages::COPY_SRC
+        | horizon_gpu::TextureUsages::TEXTURE_BINDING;
     for format in TargetFormat::ALL {
         let features = format
             .texture_format()
-            .guaranteed_format_features(wgpu::Features::empty());
+            .guaranteed_format_features(horizon_gpu::Features::empty());
         assert!(
             supported_by_features(features),
             "{format:?} is missing a target usage: {:?}",
@@ -70,19 +70,19 @@ fn target_formats_are_renderable_readable_and_sampleable_with_core_features() {
         assert!(features.allowed_usages.contains(required));
     }
 
-    let full = wgpu::TextureFormatFeatures {
+    let full = horizon_gpu::TextureFormatFeatures {
         allowed_usages: required,
-        flags: wgpu::TextureFormatFeatureFlags::empty(),
+        flags: horizon_gpu::TextureFormatFeatureFlags::empty(),
     };
     assert!(supported_by_features(full));
     for missing in [
-        wgpu::TextureUsages::RENDER_ATTACHMENT,
-        wgpu::TextureUsages::COPY_SRC,
-        wgpu::TextureUsages::TEXTURE_BINDING,
+        horizon_gpu::TextureUsages::RENDER_ATTACHMENT,
+        horizon_gpu::TextureUsages::COPY_SRC,
+        horizon_gpu::TextureUsages::TEXTURE_BINDING,
     ] {
-        let partial = wgpu::TextureFormatFeatures {
+        let partial = horizon_gpu::TextureFormatFeatures {
             allowed_usages: required.difference(missing),
-            flags: wgpu::TextureFormatFeatureFlags::empty(),
+            flags: horizon_gpu::TextureFormatFeatureFlags::empty(),
         };
         assert!(!supported_by_features(partial), "missing {missing:?}");
     }
@@ -500,7 +500,7 @@ mod gpu {
 
     fn upload_rows(
         gpu: &GraphicsDevice,
-        texture: &wgpu::Texture,
+        texture: &horizon_gpu::Texture,
         width: u32,
         height: u32,
         bytes_per_pixel: u32,
@@ -508,25 +508,25 @@ mod gpu {
     ) {
         let row_bytes = (width * bytes_per_pixel) as usize;
         assert_eq!(rows.len(), row_bytes * height as usize);
-        let aligned = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+        let aligned = row_bytes.next_multiple_of(horizon_gpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
         let mut padded = vec![0xAAu8; aligned * height as usize];
         for (index, row) in rows.chunks_exact(row_bytes).enumerate() {
             padded[index * aligned..index * aligned + row_bytes].copy_from_slice(row);
         }
         gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
+            horizon_gpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+                origin: horizon_gpu::Origin3d::ZERO,
+                aspect: horizon_gpu::TextureAspect::All,
             },
             &padded,
-            wgpu::TexelCopyBufferLayout {
+            horizon_gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(aligned as u32),
                 rows_per_image: None,
             },
-            wgpu::Extent3d {
+            horizon_gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
@@ -540,21 +540,21 @@ mod gpu {
         height: u32,
         format: TargetFormat,
     ) -> RenderTarget {
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
             label: Some("Horizon test readback"),
-            size: wgpu::Extent3d {
+            size: horizon_gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: horizon_gpu::TextureDimension::D2,
             format: format.texture_format(),
-            usage: wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: horizon_gpu::TextureUsages::COPY_DST
+                | horizon_gpu::TextureUsages::COPY_SRC
+                | horizon_gpu::TextureUsages::TEXTURE_BINDING
+                | horizon_gpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -609,7 +609,7 @@ mod gpu {
             }
 
             // Every format is a real render attachment and converts back through both readbacks.
-            let clear = wgpu::Color {
+            let clear = horizon_gpu::Color {
                 r: 0.25,
                 g: 0.375,
                 b: 0.75,
@@ -623,14 +623,14 @@ mod gpu {
 
                 let mut encoder = gpu.encoder("Horizon format clear");
                 {
-                    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    let _pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                         label: Some("Horizon format clear"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                             view: target.view(),
                             resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(clear),
-                                store: wgpu::StoreOp::Store,
+                            ops: horizon_gpu::Operations {
+                                load: horizon_gpu::LoadOp::Clear(clear),
+                                store: horizon_gpu::StoreOp::Store,
                             },
                             depth_slice: None,
                         })],
@@ -816,10 +816,10 @@ mod gpu {
 
             // Bounded byte-range readback of a GPU buffer, including unaligned ranges.
             let data: Vec<u8> = (0..96u32).map(|index| (index * 7 + 3) as u8).collect();
-            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            let buffer = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("Horizon test buffer readback"),
                 size: data.len() as u64,
-                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                usage: horizon_gpu::BufferUsages::COPY_SRC | horizon_gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             gpu.queue.write_buffer(&buffer, 0, &data);
@@ -847,10 +847,10 @@ mod gpu {
                 }
             }
 
-            let unreadable = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            let unreadable = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("Horizon test unreadable buffer"),
                 size: 16,
-                usage: wgpu::BufferUsages::COPY_DST,
+                usage: horizon_gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             match gpu.read_buffer(&unreadable, 0, 4).await {
@@ -874,11 +874,7 @@ mod device_3d {
     /// "Unsafe code" in rust/CONTRIBUTING.md.
     #[test]
     fn unsafe_is_only_where_it_is_allowed() {
-        const ALLOWED: [(&str, &str); 9] = [
-            ("card.rs", "adapter.as_hal::<wgpu::hal::api::Vulkan>()"),
-            ("card.rs", "adapter.as_hal::<wgpu::hal::api::Dx12>()?.raw_adapter().GetDesc1()"),
-            ("card.rs", "instance.get_physical_device_memory_properties(card.raw_physical_device())"),
-            ("card.rs", "adapter.as_hal::<wgpu::hal::api::Vulkan>() }?.memory_budget()"),
+        const ALLOWED: [(&str, &str); 5] = [
             ("cpu_vulkan.rs", "std::env::set_var(name, value)"),
             ("experimental.rs", "ExperimentalFeatures::enabled()"),
             ("heap.rs", "HeapSummary(GetProcessHeap(), 0, &mut found)"),
@@ -948,6 +944,9 @@ mod device_3d {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([&path, "--exact", "--ignored", "--nocapture", "--test-threads=1"])
             .env(CHILD, test)
+            // These processes check Windows' default adapter and explicit
+            // DX12/Vulkan selections, independent of the parent test run.
+            .env_remove("WGPU_BACKEND")
             // In reach of the 2D program too, which must leave it alone.
             .env("HORIZON_DXC", crate::dxc::vendored().unwrap())
             .env_remove("HORIZON_SHADERS")
@@ -972,20 +971,20 @@ mod device_3d {
         String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
     }
 
-    fn vulkan() -> wgpu::Instance {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::VULKAN;
-        wgpu::Instance::new(desc)
+    fn vulkan() -> horizon_gpu::Instance {
+        let mut desc = horizon_gpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = horizon_gpu::Backends::VULKAN;
+        horizon_gpu::Instance::new(desc)
     }
 
     /// The API that a test takes beside DX12: Vulkan, and on macOS Metal, the only one there.
-    fn second() -> wgpu::Instance {
+    fn second() -> horizon_gpu::Instance {
         if !cfg!(target_os = "macos") {
             return vulkan();
         }
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::METAL;
-        wgpu::Instance::new(desc)
+        let mut desc = horizon_gpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = horizon_gpu::Backends::METAL;
+        horizon_gpu::Instance::new(desc)
     }
 
     /// A canvas on the device, down to the pixels.
@@ -1004,8 +1003,8 @@ mod device_3d {
     /// The same features and limits as a 2D program's device.
     fn is_plain(gpu: &GraphicsDevice) {
         // Compiled pipelines are kept wherever that is possible and there is a folder.
-        let features = gpu.device.features() - wgpu::Features::PIPELINE_CACHE;
-        assert_eq!(features, wgpu::Features::CORE_FEATURES_AND_LIMITS);
+        let features = gpu.device.features() - horizon_gpu::Features::PIPELINE_CACHE;
+        assert_eq!(features, horizon_gpu::Features::CORE_FEATURES_AND_LIMITS);
         assert_eq!(gpu.device.limits(), required_limits(&gpu.adapter.limits()));
         assert_eq!(gpu.device.limits().max_mesh_output_vertices, 0);
         assert_eq!(gpu.device.limits().max_storage_buffer_binding_size, 128 << 20);
@@ -1013,9 +1012,9 @@ mod device_3d {
 
     /// 64 invocations race for one 64-bit word. The largest high half wins and keeps its low half.
     async fn int64_atomics_work(gpu: &GraphicsDevice) {
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("int64 test"),
-            source: wgpu::ShaderSource::Wgsl(
+            source: horizon_gpu::ShaderSource::Wgsl(
                 "@group(0) @binding(0) var<storage, read_write> word: atomic<u64>;
                  @compute @workgroup_size(64)
                  fn main(@builtin(local_invocation_id) id: vec3<u32>) {
@@ -1024,7 +1023,7 @@ mod device_3d {
                 .into(),
             ),
         });
-        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: None,
             layout: None,
             module: &module,
@@ -1032,16 +1031,16 @@ mod device_3d {
             compilation_options: Default::default(),
             cache: None,
         });
-        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: None,
             size: 8,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: horizon_gpu::BufferUsages::STORAGE | horizon_gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+            entries: &[horizon_gpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
         });
         let mut encoder = gpu.encoder("int64 test");
         {
@@ -1058,9 +1057,9 @@ mod device_3d {
     /// Two task groups each send one mesh group, which fills its half of the target. A last triangle
     /// over everything is dropped by `cull_primitive`.
     async fn mesh_shaders_work(gpu: &GraphicsDevice) {
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("mesh test"),
-            source: wgpu::ShaderSource::Wgsl(
+            source: horizon_gpu::ShaderSource::Wgsl(
                 "enable wgpu_mesh_shader;
                  struct Payload { column: u32 }
                  struct Vertex { @builtin(position) clip: vec4<f32> }
@@ -1107,20 +1106,20 @@ mod device_3d {
                 .into(),
             ),
         });
-        let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let layout = gpu.device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[],
             immediate_size: 0,
         });
-        let pipeline = gpu.device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+        let pipeline = gpu.device.create_mesh_pipeline(&horizon_gpu::MeshPipelineDescriptor {
             label: Some("mesh test"),
             layout: Some(&layout),
-            task: Some(wgpu::TaskState {
+            task: Some(horizon_gpu::TaskState {
                 module: &module,
                 entry_point: Some("ts"),
                 compilation_options: Default::default(),
             }),
-            mesh: wgpu::MeshState {
+            mesh: horizon_gpu::MeshState {
                 module: &module,
                 entry_point: Some("ms"),
                 compilation_options: Default::default(),
@@ -1128,7 +1127,7 @@ mod device_3d {
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &module,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
@@ -1140,9 +1139,9 @@ mod device_3d {
         let target = gpu.target(8, 4).unwrap();
         let mut encoder = gpu.encoder("mesh test");
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: target.view(),
                     depth_slice: None,
                     resolve_target: None,
@@ -1162,7 +1161,7 @@ mod device_3d {
     }
 
     /// The features are there, and shaders that use them compile and give the right answer.
-    async fn is_tier_1(instance: &wgpu::Instance, backend: wgpu::Backend) {
+    async fn is_tier_1(instance: &horizon_gpu::Instance, backend: horizon_gpu::Backend) {
         let (gpu, caps) = GraphicsDevice::request_3d(instance, None).await.unwrap();
         assert_eq!(gpu.adapter.get_info().backend, backend);
         eprintln!("{backend:?}: {caps:?}");
@@ -1170,7 +1169,7 @@ mod device_3d {
         assert_eq!(caps.raster(), (HardwareRaster::MeshShaders, SoftwareRaster::S64));
         assert!(gpu.device.features().contains(caps.features()));
         assert!(gpu.device.limits().max_mesh_output_primitives >= 124);
-        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = gpu.device.push_error_scope(horizon_gpu::ErrorFilter::Validation);
         int64_atomics_work(&gpu).await;
         mesh_shaders_work(&gpu).await;
         draws(&gpu).await;
@@ -1185,7 +1184,7 @@ mod device_3d {
         if alone("mesh_and_int64_are_on_with_dx12_and_dxc") {
             let instance = GraphicsDevice::instance_3d();
             assert!(has_dxc(), "the library is found and loaded");
-            pollster::block_on(is_tier_1(&instance, wgpu::Backend::Dx12));
+            pollster::block_on(is_tier_1(&instance, horizon_gpu::Backend::Dx12));
         }
     }
 
@@ -1194,7 +1193,7 @@ mod device_3d {
     #[ignore = "requires a Metal adapter with mesh shaders"]
     fn mesh_and_int64_are_on_with_metal() {
         needs_mesh_shaders();
-        pollster::block_on(is_tier_1(&second(), wgpu::Backend::Metal));
+        pollster::block_on(is_tier_1(&second(), horizon_gpu::Backend::Metal));
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1202,7 +1201,7 @@ mod device_3d {
     #[ignore = "requires a Vulkan adapter with mesh shaders"]
     fn mesh_and_int64_are_on_with_vulkan() {
         needs_opt_in();
-        pollster::block_on(is_tier_1(&vulkan(), wgpu::Backend::Vulkan));
+        pollster::block_on(is_tier_1(&vulkan(), horizon_gpu::Backend::Vulkan));
     }
 
     #[cfg(windows)]
@@ -1221,12 +1220,12 @@ mod device_3d {
             let instance = GraphicsDevice::windows_instance_3d(dxc);
             pollster::block_on(async {
                 let (gpu, caps) = GraphicsDevice::request_3d(&instance, None).await.unwrap();
-                assert_eq!(gpu.adapter.get_info().backend, wgpu::Backend::Dx12);
+                assert_eq!(gpu.adapter.get_info().backend, horizon_gpu::Backend::Dx12);
                 assert_eq!(caps.raster(), (HardwareRaster::VertexPulling, SoftwareRaster::Off));
                 // Flat games go on without it, and one in 3D says which file it is.
                 let why = gpu.can_draw_3d().unwrap_err().to_string();
                 assert!(why.starts_with("Can't draw 3D: dxcompiler.dll is missing or damaged. Expected in "), "{why}");
-                assert!(!gpu.device.features().intersects(wgpu::Features::all_experimental_mask()));
+                assert!(!gpu.device.features().intersects(horizon_gpu::Features::all_experimental_mask()));
                 draws(&gpu).await;
             });
         }
@@ -1245,15 +1244,15 @@ mod device_3d {
         assert!(crate::dxc::find().is_some(), "the file is in reach");
         pollster::block_on(async {
             let gpu = GraphicsDevice::headless().await.unwrap();
-            assert_eq!(gpu.adapter.get_info().backend, wgpu::Backend::Dx12);
+            assert_eq!(gpu.adapter.get_info().backend, horizon_gpu::Backend::Dx12);
             is_plain(&gpu);
             draws(&gpu).await;
             let instance = GraphicsDevice::instance();
             let timed = GraphicsDevice::request_with_timestamps(&instance, None, true).await.unwrap();
             assert_eq!(
                 timed.device.features(),
-                wgpu::Features::CORE_FEATURES_AND_LIMITS
-                    | (timed.adapter.features() & wgpu::Features::TIMESTAMP_QUERY)
+                horizon_gpu::Features::CORE_FEATURES_AND_LIMITS
+                    | (timed.adapter.features() & horizon_gpu::Features::TIMESTAMP_QUERY)
             );
             assert_eq!(timed.device.limits(), required_limits(&timed.adapter.limits()));
         });
@@ -1289,14 +1288,14 @@ mod device_3d {
             std::env::temp_dir().join(format!("horizon-kept-{}", std::process::id()))
         }
         crate::pipeline_store::keep_in(|| Some(folder()));
-        let start = |instance: wgpu::Instance| {
+        let start = |instance: horizon_gpu::Instance| {
             pollster::block_on(async {
                 let (gpu, _) = GraphicsDevice::request_3d(&instance, None).await.unwrap();
-                let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let scope = gpu.device.push_error_scope(horizon_gpu::ErrorFilter::Validation);
                 draws(&gpu).await;
                 let error = scope.pop().await;
                 assert!(error.is_none(), "{error:?}");
-                gpu.device.features().contains(wgpu::Features::PIPELINE_CACHE)
+                gpu.device.features().contains(horizon_gpu::Features::PIPELINE_CACHE)
             })
         };
         let file = || {
@@ -1304,7 +1303,7 @@ mod device_3d {
             assert_eq!(files.len(), 1, "{files:?}");
             files[0].clone()
         };
-        assert!(!start(GraphicsDevice::instance_3d_on(wgpu::Backends::DX12)), "DX12 has a store of its own");
+        assert!(!start(GraphicsDevice::instance_3d_on(horizon_gpu::Backends::DX12)), "DX12 has a store of its own");
         assert!(!folder().exists());
         assert!(start(vulkan()));
         let first = std::fs::read(file()).unwrap();
@@ -1330,10 +1329,10 @@ mod device_3d {
     fn a_refused_device_is_asked_for_again_without_extras() {
         needs_mesh_shaders();
         pollster::block_on(async {
-            let refuse = wgpu::ExperimentalFeatures::disabled;
+            let refuse = horizon_gpu::ExperimentalFeatures::disabled;
             let (gpu, caps) =
                 GraphicsDevice::request_caps(&second(), None, Caps3D::ALL, refuse).await.unwrap();
-            assert!(gpu.adapter.features().contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER));
+            assert!(gpu.adapter.features().contains(horizon_gpu::Features::EXPERIMENTAL_MESH_SHADER));
             assert_eq!(caps, Caps3D::default());
             is_plain(&gpu);
             draws(&gpu).await;

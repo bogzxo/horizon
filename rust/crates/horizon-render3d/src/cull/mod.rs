@@ -14,7 +14,7 @@
 use horizon_graphics::own_shader;
 use horizon_nanite::MAX_BVH_LEVELS;
 use horizon_nanite::gpu::{C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, GpuCullParams, GpuFrameArgs, GpuView};
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
 
 use crate::at_once::at_once;
 use crate::capture::{both_sides, view_slots};
@@ -157,19 +157,19 @@ const STEPS: u32 = 5;
 
 /// A pipeline and the layouts it was made from.
 struct Stage {
-    pipeline: wgpu::ComputePipeline,
-    layouts: Vec<wgpu::BindGroupLayout>,
+    pipeline: horizon_gpu::ComputePipeline,
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
 }
 
 impl Stage {
-    fn new(gpu: &Gpu, pass: &PassDesc, module: &wgpu::ShaderModule) -> Self {
+    fn new(gpu: &Gpu, pass: &PassDesc, module: &horizon_gpu::ShaderModule) -> Self {
         Self::of(gpu, pass, pass.entry, module)
     }
 
     /// For a pass that has several entry points.
-    fn of(gpu: &Gpu, pass: &PassDesc, entry: &str, module: &wgpu::ShaderModule) -> Self {
+    fn of(gpu: &Gpu, pass: &PassDesc, entry: &str, module: &horizon_gpu::ShaderModule) -> Self {
         let layouts = pass.bind_group_layouts(&gpu.device);
-        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some(entry),
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
             module,
@@ -180,10 +180,10 @@ impl Stage {
         Self { pipeline, layouts }
     }
 
-    fn bind(&self, gpu: &Gpu, group: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
+    fn bind(&self, gpu: &Gpu, group: usize, entries: &[(u32, BindingResource<'_>)]) -> horizon_gpu::BindGroup {
         let entries: Vec<_> =
-            entries.iter().map(|(binding, r)| wgpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
-        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            entries.iter().map(|(binding, r)| horizon_gpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
+        gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("culling"),
             layout: &self.layouts[group],
             entries: &entries,
@@ -193,41 +193,41 @@ impl Stage {
 
 /// `cs_cluster_cull` for the faces of a cube.
 fn for_faces(gpu: &Gpu) -> Stage {
-    let source = wgpu::ShaderSource::Wgsl(both_sides(&PASSES[CLUSTERS].source()).into());
+    let source = horizon_gpu::ShaderSource::Wgsl(both_sides(&PASSES[CLUSTERS].source()).into());
     let label = Some("cull.wgsl, both sides");
-    let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label, source });
+    let module = own_shader(&gpu.device, horizon_gpu::ShaderModuleDescriptor { label, source });
     Stage::new(gpu, &PASSES[CLUSTERS], &module)
 }
 
 /// Bind groups that hold as long as `SceneResources::generation` does.
 struct SceneGroups {
     generation: u64,
-    instances: [wgpu::BindGroup; 2],
+    instances: [horizon_gpu::BindGroup; 2],
     /// The input, and the output of even and of odd levels.
-    nodes: (wgpu::BindGroup, [wgpu::BindGroup; 2]),
-    clusters: [wgpu::BindGroup; 2],
-    winners: wgpu::BindGroup,
-    args: wgpu::BindGroup,
+    nodes: (horizon_gpu::BindGroup, [horizon_gpu::BindGroup; 2]),
+    clusters: [horizon_gpu::BindGroup; 2],
+    winners: horizon_gpu::BindGroup,
+    args: horizon_gpu::BindGroup,
 }
 
 /// Bind groups that hold as long as `ViewResources::generation` does.
 struct ViewGroups {
     generation: u64,
-    view: wgpu::BindGroup,
+    view: horizon_gpu::BindGroup,
     /// One for every four levels of the HZB, with the workgroups for all of the first level and for what the screen
     /// covers of it.
     hzb: Vec<HzbStep>,
     /// Whether the texels beside the screen, which never change, are there.
     hzb_whole: bool,
-    winners: wgpu::BindGroup,
+    winners: horizon_gpu::BindGroup,
     /// Made when the camera first stands still.
-    still: Option<wgpu::BindGroup>,
+    still: Option<horizon_gpu::BindGroup>,
     /// Frames that are remembered since the camera stands still.
     remembered: u32,
 }
 
 struct HzbStep {
-    group: wgpu::BindGroup,
+    group: horizon_gpu::BindGroup,
     whole: [u32; 2],
     screen: [u32; 2],
 }
@@ -247,11 +247,11 @@ pub struct Cull {
     /// Made when somebody first wants to see what isn't drawn.
     left_out: Late<Box<LeftOut>>,
     /// Every [`GpuCullParams`] a frame needs, `stride` bytes apart. Written once.
-    params: wgpu::Buffer,
+    params: horizon_gpu::Buffer,
     /// The same for each argument step, first for vertex pulling and then for mesh shaders.
-    args_params: wgpu::Buffer,
+    args_params: horizon_gpu::Buffer,
     /// The same for each [`StillStep`].
-    still_params: wgpu::Buffer,
+    still_params: horizon_gpu::Buffer,
     stride: u32,
     scene: Option<SceneGroups>,
     views: Vec<Option<ViewGroups>>,
@@ -296,8 +296,8 @@ fn cull_params() -> Vec<GpuCullParams> {
     all
 }
 
-fn one_level(texture: &wgpu::Texture, mip: u32) -> wgpu::TextureView {
-    texture.create_view(&wgpu::TextureViewDescriptor {
+fn one_level(texture: &horizon_gpu::Texture, mip: u32) -> horizon_gpu::TextureView {
+    texture.create_view(&horizon_gpu::TextureViewDescriptor {
         label: Some("HZB level"),
         base_mip_level: mip,
         mip_level_count: Some(1),
@@ -306,13 +306,13 @@ fn one_level(texture: &wgpu::Texture, mip: u32) -> wgpu::TextureView {
 }
 
 /// The levels of an HZB, and three that stand in for levels after the last one. Each binding needs a texture of its own.
-fn hzb_levels(gpu: &Gpu, texture: &wgpu::Texture) -> (Vec<wgpu::TextureView>, [wgpu::TextureView; 3]) {
-    let spare = Target::new(gpu, "no HZB level", [4, 4], 3, HZB_FORMAT, wgpu::TextureUsages::STORAGE_BINDING).texture;
+fn hzb_levels(gpu: &Gpu, texture: &horizon_gpu::Texture) -> (Vec<horizon_gpu::TextureView>, [horizon_gpu::TextureView; 3]) {
+    let spare = Target::new(gpu, "no HZB level", [4, 4], 3, HZB_FORMAT, horizon_gpu::TextureUsages::STORAGE_BINDING).texture;
     ((0..texture.mip_level_count()).map(|mip| one_level(texture, mip)).collect(), [0, 1, 2].map(|mip| one_level(&spare, mip)))
 }
 
 /// Fills a uniform buffer with values that are picked by a dynamic offset.
-fn parameters<T: bytemuck::Pod>(gpu: &Gpu, label: &str, stride: u32, values: &[T]) -> wgpu::Buffer {
+fn parameters<T: bytemuck::Pod>(gpu: &Gpu, label: &str, stride: u32, values: &[T]) -> horizon_gpu::Buffer {
     let mut bytes = vec![0; values.len() * stride as usize];
     for (slot, value) in bytes.chunks_exact_mut(stride as usize).zip(values) {
         slot[..size_of::<T>()].copy_from_slice(bytemuck::bytes_of(value));
@@ -323,16 +323,16 @@ fn parameters<T: bytemuck::Pod>(gpu: &Gpu, label: &str, stride: u32, values: &[T
 }
 
 /// One `T` of a buffer with dynamic offsets.
-fn one<T>(buffer: &wgpu::Buffer) -> BindingResource<'_> {
-    let size = wgpu::BufferSize::new(size_of::<T>() as u64);
-    BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size })
+fn one<T>(buffer: &horizon_gpu::Buffer) -> BindingResource<'_> {
+    let size = horizon_gpu::BufferSize::new(size_of::<T>() as u64);
+    BindingResource::Buffer(horizon_gpu::BufferBinding { buffer, offset: 0, size })
 }
 
 impl Cull {
     pub fn new(gpu: &Gpu) -> Self {
         let module = |label, pass: usize| {
-            let source = wgpu::ShaderSource::Wgsl(PASSES[pass].source().into());
-            own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(label), source })
+            let source = horizon_gpu::ShaderSource::Wgsl(PASSES[pass].source().into());
+            own_shader(&gpu.device, horizon_gpu::ShaderModuleDescriptor { label: Some(label), source })
         };
         let [cull, args, hzb] =
             [("cull.wgsl", INSTANCES), ("args.wgsl", MAKE_ARGS), ("hzb.wgsl", HZB_FIRST)].map(|(l, p)| module(l, p));
@@ -359,7 +359,7 @@ impl Cull {
     }
 
     fn scene_groups(&self, gpu: &Gpu, scene: &SceneResources) -> SceneGroups {
-        let bind = |stage: usize, group, buffers: &[(u32, &wgpu::Buffer)]| {
+        let bind = |stage: usize, group, buffers: &[(u32, &horizon_gpu::Buffer)]| {
             let entries: Vec<_> = buffers.iter().map(|(at, b)| (*at, b.as_entire_binding())).collect();
             self.stages[stage].bind(gpu, group, &entries)
         };
@@ -459,7 +459,7 @@ impl Cull {
     }
 
     /// A compute pass for one stage.
-    fn begin<'e>(&self, ctx: &'e mut FrameContext<'_>, stage: usize) -> &'e mut wgpu::ComputePass<'static> {
+    fn begin<'e>(&self, ctx: &'e mut FrameContext<'_>, stage: usize) -> &'e mut horizon_gpu::ComputePass<'static> {
         let pass = ctx.encoder.compute(PASSES[stage].entry);
         pass.set_pipeline(&self.stages[stage].pipeline);
         pass
@@ -646,7 +646,7 @@ impl Cull {
     }
 
     /// What `cs_hzb_still` needs, with a new buffer for the depth it remembers.
-    fn still_group(&self, gpu: &Gpu, targets: &ViewResources) -> wgpu::BindGroup {
+    fn still_group(&self, gpu: &Gpu, targets: &ViewResources) -> horizon_gpu::BindGroup {
         let texture = &targets.hzb.texture;
         let texels = u64::from(texture.width()) * u64::from(texture.height());
         let remembered = storage_buffer(gpu, "depth of a still camera", texels * size_of::<[f32; 2]>() as u64);

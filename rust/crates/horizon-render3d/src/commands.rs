@@ -13,15 +13,15 @@ use crate::sky::begin_over_hdr;
 use crate::trial::{CLOSE_APART, FEW_PASSES};
 
 enum Open {
-    Compute(wgpu::ComputePass<'static>),
-    OverHdr(wgpu::RenderPass<'static>),
+    Compute(horizon_gpu::ComputePass<'static>),
+    OverHdr(horizon_gpu::RenderPass<'static>),
 }
 
 /// Stands for the encoder everywhere. Whoever asks for the encoder itself, for a copy or another pass, closes the one that is open.
 pub struct Commands<'a> {
     // Before the encoder, which is locked for as long as the pass is there.
     open: Option<Open>,
-    encoder: &'a mut wgpu::CommandEncoder,
+    encoder: &'a mut horizon_gpu::CommandEncoder,
     gpu: &'a Gpu,
     /// Where parts of the frame go that others close, and how often a step has asked for a pass or the encoder since the last one.
     closing: Option<&'a mut Closing>,
@@ -29,7 +29,7 @@ pub struct Commands<'a> {
 }
 
 impl<'a> Commands<'a> {
-    pub fn new(gpu: &'a Gpu, encoder: &'a mut wgpu::CommandEncoder) -> Self {
+    pub fn new(gpu: &'a Gpu, encoder: &'a mut horizon_gpu::CommandEncoder) -> Self {
         Self { open: None, encoder, gpu, closing: None, asked: 0 }
     }
 
@@ -54,11 +54,11 @@ impl<'a> Commands<'a> {
 
     /// The pass that is open, or a new one with this label. Pipelines and bind groups of other steps may still be set in it, so
     /// a step sets all that its shaders want.
-    pub fn compute(&mut self, label: &str) -> &mut wgpu::ComputePass<'static> {
+    pub fn compute(&mut self, label: &str) -> &mut horizon_gpu::ComputePass<'static> {
         self.asked += 1;
         if !FEW_PASSES.on() || !matches!(self.open, Some(Open::Compute(_))) {
             self.open = None;
-            let what = wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None };
+            let what = horizon_gpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None };
             self.open = Some(Open::Compute(self.encoder.begin_compute_pass(&what).forget_lifetime()));
         }
         match &mut self.open {
@@ -68,7 +68,7 @@ impl<'a> Commands<'a> {
     }
 
     /// The same for a pass that draws over the HDR image, see [`begin_over_hdr`]. `targets` are always those of the view.
-    pub(crate) fn over_hdr(&mut self, targets: &ViewResources, label: &str) -> &mut wgpu::RenderPass<'static> {
+    pub(crate) fn over_hdr(&mut self, targets: &ViewResources, label: &str) -> &mut horizon_gpu::RenderPass<'static> {
         self.asked += 1;
         if !FEW_PASSES.on() || !matches!(self.open, Some(Open::OverHdr(_))) {
             self.open = None;
@@ -89,15 +89,15 @@ impl Drop for Commands<'_> {
 }
 
 impl Deref for Commands<'_> {
-    type Target = wgpu::CommandEncoder;
+    type Target = horizon_gpu::CommandEncoder;
 
-    fn deref(&self) -> &wgpu::CommandEncoder {
+    fn deref(&self) -> &horizon_gpu::CommandEncoder {
         self.encoder
     }
 }
 
 impl DerefMut for Commands<'_> {
-    fn deref_mut(&mut self) -> &mut wgpu::CommandEncoder {
+    fn deref_mut(&mut self) -> &mut horizon_gpu::CommandEncoder {
         self.asked += 1;
         self.open = None;
         self.encoder

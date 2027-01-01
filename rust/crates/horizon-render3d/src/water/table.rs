@@ -58,22 +58,22 @@ pub fn bake(table: &WaveTable, share: f32) -> Baked {
 }
 
 /// Into two layers of a texture, from `layer` on.
-pub fn write(table: &WaveTable, gpu: &Gpu, texture: &wgpu::Texture, layer: u32, share: f32) {
+pub fn write(table: &WaveTable, gpu: &Gpu, texture: &horizon_gpu::Texture, layer: u32, share: f32) {
     let baked = bake(table, share);
     for (level, (moved, slopes)) in baked.moved.iter().zip(&baked.slopes).enumerate() {
         let half = |value: f32| f16::from_f32(value).to_bits();
         let texels: Vec<[u16; 4]> = moved.iter().chain(slopes).map(|texel| texel.map(half)).collect();
         let side = (POINTS >> level) as u32;
         gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
+            horizon_gpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: level as u32,
-                origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
-                aspect: wgpu::TextureAspect::All,
+                origin: horizon_gpu::Origin3d { x: 0, y: 0, z: layer },
+                aspect: horizon_gpu::TextureAspect::All,
             },
             bytemuck::cast_slice(&texels),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 8), rows_per_image: Some(side) },
-            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 2 },
+            horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 8), rows_per_image: Some(side) },
+            horizon_gpu::Extent3d { width: side, height: side, depth_or_array_layers: 2 },
         );
     }
 }

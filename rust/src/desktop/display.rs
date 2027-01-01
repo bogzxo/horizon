@@ -546,11 +546,11 @@ impl DisplaySettings {
     }
 
     #[must_use]
-    pub fn present_mode(&self) -> wgpu::PresentMode {
+    pub fn present_mode(&self) -> horizon_gpu::PresentMode {
         if self.effective_vsync() {
-            wgpu::PresentMode::AutoVsync
+            horizon_gpu::PresentMode::AutoVsync
         } else {
-            wgpu::PresentMode::AutoNoVsync
+            horizon_gpu::PresentMode::AutoNoVsync
         }
     }
 }

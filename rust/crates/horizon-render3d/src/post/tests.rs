@@ -77,9 +77,9 @@ pub fn film(rig: &Rig, stage: &mut Stage, camera: Camera, offset: Vec2, cut: boo
     let encoder = stage.record(rig, FRAME, |_, _| ());
     rig.device.submit(encoder);
 }
-pub fn read(rig: &Rig, texture: &wgpu::Texture, words: u32) -> Vec<u32> {
+pub fn read(rig: &Rig, texture: &horizon_gpu::Texture, words: u32) -> Vec<u32> {
     let encoder = rig.device.encoder("read back");
-    rig.read(encoder, &[(texture, wgpu::TextureAspect::All, words)]).remove(0)
+    rig.read(encoder, &[(texture, horizon_gpu::TextureAspect::All, words)]).remove(0)
 }
 /// What the tone map reads: the image that TAA or the lens has left, or the HDR image without them.
 pub fn resolved(rig: &Rig, stage: &Stage) -> Vec<Vec3> {
@@ -375,14 +375,14 @@ fn flood(rig: &Rig, stage: &mut Stage, light: f32, times: usize) {
             if number > 0 {
                 return;
             }
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view: &hdr,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: light.into(), g: light.into(), b: light.into(), a: 1.0 }),
-                        store: wgpu::StoreOp::Store,
+                    ops: horizon_gpu::Operations {
+                        load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color { r: light.into(), g: light.into(), b: light.into(), a: 1.0 }),
+                        store: horizon_gpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
@@ -871,7 +871,7 @@ fn bloom_matches_cpu_reference() {
         }
         let first = &stage.passes.post.views[0].images.as_ref().unwrap().up[0];
         let encoder = rig.device.encoder("read back");
-        let words = rig.read(encoder, &[(first.texture(), wgpu::TextureAspect::All, 2)]).remove(0);
+        let words = rig.read(encoder, &[(first.texture(), horizon_gpu::TextureAspect::All, 2)]).remove(0);
         let found = halves(&words);
         assert_eq!(found.len(), glow.light.len());
         let off = found.iter().zip(&glow.light).map(|(a, b)| ((a.as_dvec3() - *b).abs() / (b.abs() + 0.01)).max_element());
@@ -884,7 +884,7 @@ fn bloom_matches_cpu_reference() {
         expose(&mut stage, 1e-7);
         film(&rig, &mut stage, picture_camera(), Vec2::ZERO, true);
         let first = &stage.passes.post.views[0].images.as_ref().unwrap().up[0];
-        let words = rig.read(rig.device.encoder("read back"), &[(first.texture(), wgpu::TextureAspect::All, 2)]).remove(0);
+        let words = rig.read(rig.device.encoder("read back"), &[(first.texture(), horizon_gpu::TextureAspect::All, 2)]).remove(0);
         assert!(halves(&words).iter().all(|c| *c == Vec3::ZERO));
     });
 }
@@ -1277,7 +1277,7 @@ fn gtao_holds_still_under_the_jitter() {
                 seen.resize(found.len(), [1.0, 0.0]);
                 seen.iter_mut().zip(found).for_each(|(s, [.., share])| *s = [s[0].min(share), s[1].max(share)]);
                 let t = &stage.targets;
-                let images = [(&t.depth.texture, wgpu::TextureAspect::DepthOnly, 1), (&t.gb_normal.texture, wgpu::TextureAspect::All, 1)];
+                let images = [(&t.depth.texture, horizon_gpu::TextureAspect::DepthOnly, 1), (&t.gb_normal.texture, horizon_gpu::TextureAspect::All, 1)];
                 let images = rig.read(rig.device.encoder("read back"), &images);
                 surface.resize(seen.len(), [[f32::MAX, f32::MIN]; 3]);
                 for (surface, (depth, normal)) in surface.iter_mut().zip(images[0].iter().zip(&images[1])) {

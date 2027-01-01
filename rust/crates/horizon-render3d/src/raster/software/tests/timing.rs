@@ -65,14 +65,14 @@ impl Bench {
         // An idle GPU lowers its clock within milliseconds, so every measured frame follows some that aren't.
         const BEFORE: usize = 5;
         let device = self.rig.gpu.device.clone();
-        let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
+        let queries = device.create_query_set(&horizon_gpu::QuerySetDescriptor {
             label: None,
-            ty: wgpu::QueryType::Timestamp,
+            ty: horizon_gpu::QueryType::Timestamp,
             count: MARKS,
         });
-        let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
+        let usage = horizon_gpu::BufferUsages::QUERY_RESOLVE | horizon_gpu::BufferUsages::COPY_SRC;
         let size = u64::from(MARKS) * 8;
-        let answer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
+        let answer = device.create_buffer(&horizon_gpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
         let mut times = vec![[(); 4].map(|_| Vec::with_capacity(RUNS)); ways.len()];
         // While a scene is made the clock goes down, and it takes its time to go up again.
         let start = std::time::Instant::now();
@@ -87,9 +87,9 @@ impl Bench {
                 }
                 let mut encoder = self.record(loaded, views, *hardware, *software, |encoder| {
                     // A compute pass with nothing in it writes the time at which the work before it is done.
-                    encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    encoder.begin_compute_pass(&horizon_gpu::ComputePassDescriptor {
                         label: None,
-                        timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                        timestamp_writes: Some(horizon_gpu::ComputePassTimestampWrites {
                             query_set: &queries,
                             beginning_of_pass_write_index: Some(mark),
                             end_of_pass_write_index: None,
@@ -226,20 +226,20 @@ fn time_of_an_empty_bin_and_of_a_clear() {
             let pixels = u64::from(extent[0]) * u64::from(extent[1]) * PIXEL_BYTES;
             let buffer = storage_buffer(&bench.rig.gpu, "cleared", pixels);
             let device = bench.rig.gpu.device.clone();
-            let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
+            let queries = device.create_query_set(&horizon_gpu::QuerySetDescriptor {
                 label: None,
-                ty: wgpu::QueryType::Timestamp,
+                ty: horizon_gpu::QueryType::Timestamp,
                 count: 2,
             });
-            let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
+            let usage = horizon_gpu::BufferUsages::QUERY_RESOLVE | horizon_gpu::BufferUsages::COPY_SRC;
             let answer =
-                device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage, mapped_at_creation: false });
+                device.create_buffer(&horizon_gpu::BufferDescriptor { label: None, size: 16, usage, mapped_at_creation: false });
             let clears = (0..21).map(|_| {
                 let mut encoder = device.create_command_encoder(&Default::default());
                 for mark in 0..2 {
-                    encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    encoder.begin_compute_pass(&horizon_gpu::ComputePassDescriptor {
                         label: None,
-                        timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                        timestamp_writes: Some(horizon_gpu::ComputePassTimestampWrites {
                             query_set: &queries,
                             beginning_of_pass_write_index: Some(mark),
                             end_of_pass_write_index: None,

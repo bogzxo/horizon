@@ -3,7 +3,7 @@
 
 use crate::core::Color;
 use crate::ui::platform::AppearancePreferences;
-use wgpu::{CompositeAlphaMode, SurfaceCapabilities, TextureFormat};
+use horizon_gpu::{CompositeAlphaMode, SurfaceCapabilities, TextureFormat};
 use winit::window::{Theme, Window, WindowAttributes};
 
 use super::display::env_var;
@@ -554,7 +554,7 @@ impl BackdropController {
         }
     }
 
-    /// Inspects `wgpu::SurfaceCapabilities` to select a supported `CompositeAlphaMode`
+    /// Inspects `horizon_gpu::SurfaceCapabilities` to select a supported `CompositeAlphaMode`
     /// and SDR/HDR surface format, falling back to `Opaque` when translucent alpha is unsupported.
     pub fn negotiate_surface(&mut self, capabilities: &SurfaceCapabilities) -> BackdropSurfacePlan {
         let translucent_mode = choose_translucent_alpha_mode(&capabilities.alpha_modes);
@@ -666,7 +666,7 @@ pub fn choose_translucent_alpha_mode(
     .find(|mode| supported.contains(mode))
 }
 
-/// Selects a `wgpu::TextureFormat`, preferring 8-bit SDR formats when `wants_alpha && prefer_sdr`
+/// Selects a `horizon_gpu::TextureFormat`, preferring 8-bit SDR formats when `wants_alpha && prefer_sdr`
 /// while preserving HDR formats otherwise (mirrors C# `Swapchain.ChooseSurfaceFormat` tests).
 #[must_use]
 pub fn choose_surface_format(

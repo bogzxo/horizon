@@ -1,5 +1,5 @@
 //! What a program has the driver make while it draws, for a log that says why a frame was slow. The counting itself is in
-//! `vendor/wgpu-hal/src/made.rs`. In a browser and on a Mac everything stays 0.
+//! `vendor/horizon-drivers/src/made.rs`. In a browser and on a Mac everything stays 0.
 
 /// What was made since the program watches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,7 +28,7 @@ impl Made {
 /// Counts from now on, or stops.
 pub fn watch(on: bool) {
     #[cfg(any(windows, target_os = "linux", target_os = "android"))]
-    wgpu::hal::made::watch(on);
+    horizon_gpu::made::watch(on);
     #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
     let _ = on;
 }
@@ -36,7 +36,7 @@ pub fn watch(on: bool) {
 pub fn so_far() -> Made {
     #[cfg(any(windows, target_os = "linux", target_os = "android"))]
     {
-        let wgpu::hal::made::Made { buffers, buffer_bytes, textures, heaps, nanos } = wgpu::hal::made::so_far();
+        let horizon_gpu::made::Made { buffers, buffer_bytes, textures, heaps, nanos } = horizon_gpu::made::so_far();
         Made { buffers, buffer_bytes, textures, heaps, nanos }
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
@@ -47,7 +47,7 @@ pub fn so_far() -> Made {
 /// once, and makes the next one anew.
 pub fn keep_uploads(mebibytes: u32) {
     #[cfg(any(windows, target_os = "linux", target_os = "android"))]
-    wgpu::hal::made::KEEP_UPLOADS.store(mebibytes, std::sync::atomic::Ordering::Relaxed);
+    horizon_gpu::made::KEEP_UPLOADS.store(mebibytes, std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
     let _ = mebibytes;
 }

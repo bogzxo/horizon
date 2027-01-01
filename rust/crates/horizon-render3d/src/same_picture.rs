@@ -91,7 +91,7 @@ impl Shown {
             self.render.prepare(&self.world);
             self.render.encode(&mut encoder, &self.world, &mut self.layers);
             rig.device.submit(encoder);
-            rig.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            rig.device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
             self.world.meshes.clear();
         }
     }
@@ -100,7 +100,7 @@ impl Shown {
     pub fn picture(&self, rig: &Rig) -> Vec<[i32; 3]> {
         assert_eq!(self.render.stats().pages_missing, 0);
         let view = self.layers.get(GpuLayer(0)).unwrap();
-        let texels = rig.read(rig.device.encoder("read back"), &[(view.texture(), wgpu::TextureAspect::All, 1)]).remove(0);
+        let texels = rig.read(rig.device.encoder("read back"), &[(view.texture(), horizon_gpu::TextureAspect::All, 1)]).remove(0);
         texels.into_iter().map(|texel| [0, 10, 20].map(|at| (texel >> at & 1023) as i32)).collect()
     }
 }

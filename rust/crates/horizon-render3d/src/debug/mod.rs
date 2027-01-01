@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Vec3};
-use wgpu::{BindingResource, ShaderStages};
+use horizon_gpu::{BindingResource, ShaderStages};
 
 use horizon_nanite::gpu::GpuView;
 
@@ -32,7 +32,7 @@ const F: ShaderStages = ShaderStages::FRAGMENT;
 const V: ShaderStages = ShaderStages::VERTEX;
 const C: ShaderStages = ShaderStages::COMPUTE;
 
-const GROUPS: &[&[wgpu::BindGroupLayoutEntry]] = &[
+const GROUPS: &[&[horizon_gpu::BindGroupLayoutEntry]] = &[
     &[pass::uniform::<GpuView>(0, F), pass::texture_uint(1, F), pass::texture_depth(2, F)],
     &[pass::storage(0, F), pass::storage(1, F), pass::storage(2, F), pass::storage(3, F), pass::storage(4, F)],
 ];
@@ -49,7 +49,7 @@ const fn over(fragment: &'static [&'static str]) -> PassDesc {
 }
 
 /// A pass of views.wgsl.
-const fn view_of(fragment: &'static [&'static str], groups: &'static [&'static [wgpu::BindGroupLayoutEntry]]) -> PassDesc {
+const fn view_of(fragment: &'static [&'static str], groups: &'static [&'static [horizon_gpu::BindGroupLayoutEntry]]) -> PassDesc {
     PassDesc {
         entry: "vs_view",
         also: fragment,
@@ -61,7 +61,7 @@ const fn view_of(fragment: &'static [&'static str], groups: &'static [&'static [
 }
 
 /// What the vertices of a cluster are decoded from, in the order of [`geometry_of`].
-const GEOMETRY_OF: &[wgpu::BindGroupLayoutEntry] =
+const GEOMETRY_OF: &[horizon_gpu::BindGroupLayoutEntry] =
     &[pass::storage(0, V), pass::storage(1, V), pass::storage(2, V), pass::storage(3, V), pass::storage(4, V)];
 const LISTED: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, include_str!("listed.wgsl")];
 
@@ -150,35 +150,35 @@ fn corners(frozen: &GpuView, camera: Vec3) -> Corners {
 #[derive(Default)]
 pub struct Waits {
     /// The buffer of light/tile_work.wgsl.
-    pub tiles: Option<wgpu::Buffer>,
+    pub tiles: Option<horizon_gpu::Buffer>,
     /// `surface_now` of probe/turns.wgsl.
-    pub followed: Option<wgpu::TextureView>,
+    pub followed: Option<horizon_gpu::TextureView>,
 }
 
 const LABEL: Option<&str> = Some("over the image");
 /// Of the textures that listed.wgsl draws into.
-const LISTED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const LISTED_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rgba8Unorm;
 
 struct Over {
-    layouts: Vec<wgpu::BindGroupLayout>,
-    pipeline: wgpu::RenderPipeline,
+    layouts: Vec<horizon_gpu::BindGroupLayout>,
+    pipeline: horizon_gpu::RenderPipeline,
 }
 
 impl Over {
-    fn new(gpu: &Gpu, pass: &PassDesc, blend: Option<wgpu::BlendState>) -> Self {
+    fn new(gpu: &Gpu, pass: &PassDesc, blend: Option<horizon_gpu::BlendState>) -> Self {
         Self::with(gpu, pass, LAYER_FORMAT, blend, None)
     }
 
-    fn with(gpu: &Gpu, pass: &PassDesc, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, depth_stencil: Option<wgpu::DepthStencilState>) -> Self {
+    fn with(gpu: &Gpu, pass: &PassDesc, format: horizon_gpu::TextureFormat, blend: Option<horizon_gpu::BlendState>, depth_stencil: Option<horizon_gpu::DepthStencilState>) -> Self {
         let layouts = pass.bind_group_layouts(&gpu.device);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some(pass.also[0]),
-            source: wgpu::ShaderSource::Wgsl(pass.source().into()),
+            source: horizon_gpu::ShaderSource::Wgsl(pass.source().into()),
         });
-        let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some(pass.also[0]),
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &module,
                 entry_point: Some(pass.entry),
                 compilation_options: Default::default(),
@@ -187,14 +187,14 @@ impl Over {
             primitive: Default::default(),
             depth_stencil,
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &module,
                 entry_point: Some(pass.also[0]),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(horizon_gpu::ColorTargetState {
                     format,
                     blend,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: horizon_gpu::ColorWrites::ALL,
                 })],
             }),
             multiview_mask: None,
@@ -204,27 +204,27 @@ impl Over {
     }
 
     /// A group with these bindings.
-    fn bind(&self, gpu: &Gpu, group: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
-        let entries: Vec<_> = entries.iter().map(|(binding, r)| wgpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
-        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: LABEL, layout: &self.layouts[group], entries: &entries })
+    fn bind(&self, gpu: &Gpu, group: usize, entries: &[(u32, BindingResource<'_>)]) -> horizon_gpu::BindGroup {
+        let entries: Vec<_> = entries.iter().map(|(binding, r)| horizon_gpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
+        gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: LABEL, layout: &self.layouts[group], entries: &entries })
     }
 
     /// For the passes of debug.wgsl.
-    fn draw(&self, ctx: &mut FrameContext<'_>, onto: &wgpu::TextureView, color: [f32; 3]) {
+    fn draw(&self, ctx: &mut FrameContext<'_>, onto: &horizon_gpu::TextureView, color: [f32; 3]) {
         let (label, scene) = (LABEL, &*ctx.scene);
-        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let entry = |binding, resource| horizon_gpu::BindGroupEntry { binding, resource };
         let buffers =
             [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
-        let own = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let own = ctx.gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label,
             layout: &self.layouts[0],
             entries: &[
                 entry(0, ctx.targets.uniform.as_entire_binding()),
-                entry(1, wgpu::BindingResource::TextureView(&ctx.targets.visibility.view)),
-                entry(2, wgpu::BindingResource::TextureView(&ctx.targets.depth.view)),
+                entry(1, horizon_gpu::BindingResource::TextureView(&ctx.targets.visibility.view)),
+                entry(2, horizon_gpu::BindingResource::TextureView(&ctx.targets.depth.view)),
             ],
         });
-        let geometry = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let geometry = ctx.gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label,
             layout: &self.layouts[1],
             entries: &std::array::from_fn::<_, 5, _>(|at| entry(at as u32, buffers[at].as_entire_binding())),
@@ -237,28 +237,28 @@ impl Over {
         &self,
         ctx: &mut FrameContext<'_>,
         (onto, depth): (&Target, Option<&Target>),
-        list: &wgpu::Buffer,
-        reasons: Option<&wgpu::Buffer>,
-        (args, at): (&wgpu::Buffer, u64),
+        list: &horizon_gpu::Buffer,
+        reasons: Option<&horizon_gpu::Buffer>,
+        (args, at): (&horizon_gpu::Buffer, u64),
     ) {
         let (gpu, scene) = (ctx.gpu, &*ctx.scene);
         let own: Vec<_> = std::iter::once((0, ctx.targets.uniform.as_entire_binding()))
             .chain(reasons.map(|reasons| (1, reasons.as_entire_binding())))
             .collect();
         let buffers = [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, list];
-        let geometry: Vec<_> = (0..).zip(buffers.map(wgpu::Buffer::as_entire_binding)).collect();
+        let geometry: Vec<_> = (0..).zip(buffers.map(horizon_gpu::Buffer::as_entire_binding)).collect();
         let groups = [self.bind(gpu, 0, &own), self.bind(gpu, 1, &geometry)];
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("a list of clusters"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: &onto.view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::TRANSPARENT), store: horizon_gpu::StoreOp::Store },
             })],
-            depth_stencil_attachment: depth.map(|depth| wgpu::RenderPassDepthStencilAttachment {
+            depth_stencil_attachment: depth.map(|depth| horizon_gpu::RenderPassDepthStencilAttachment {
                 view: &depth.view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                depth_ops: Some(horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(0.0), store: horizon_gpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
             ..Default::default()
@@ -269,19 +269,19 @@ impl Over {
         pass.draw_indirect(args, at);
     }
 
-    fn run(&self, ctx: &mut FrameContext<'_>, onto: &wgpu::TextureView, color: [f32; 3], groups: &[wgpu::BindGroup]) {
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    fn run(&self, ctx: &mut FrameContext<'_>, onto: &horizon_gpu::TextureView, color: [f32; 3], groups: &[horizon_gpu::BindGroup]) {
+        let mut pass = ctx.encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: LABEL,
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: onto,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store },
             })],
             ..Default::default()
         });
         let [r, g, b] = color.map(f64::from);
-        pass.set_blend_constant(wgpu::Color { r, g, b, a: 1.0 });
+        pass.set_blend_constant(horizon_gpu::Color { r, g, b, a: 1.0 });
         pass.set_pipeline(&self.pipeline);
         for (at, group) in groups.iter().enumerate() {
             pass.set_bind_group(at as u32, group, &[]);
@@ -291,23 +291,23 @@ impl Over {
 }
 
 /// Adds up what is drawn.
-const SUM: wgpu::BlendState = {
-    let part = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
-    wgpu::BlendState { color: part, alpha: part }
+const SUM: horizon_gpu::BlendState = {
+    let part = horizon_gpu::BlendComponent { src_factor: horizon_gpu::BlendFactor::One, dst_factor: horizon_gpu::BlendFactor::One, operation: horizon_gpu::BlendOperation::Add };
+    horizon_gpu::BlendState { color: part, alpha: part }
 };
 
 /// How the line is put over the image. The shader says how much of it is on a pixel, and the constant what colour
 /// it has.
-const OVER: wgpu::BlendState = wgpu::BlendState {
-    color: wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::Constant,
-        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-        operation: wgpu::BlendOperation::Add,
+const OVER: horizon_gpu::BlendState = horizon_gpu::BlendState {
+    color: horizon_gpu::BlendComponent {
+        src_factor: horizon_gpu::BlendFactor::Constant,
+        dst_factor: horizon_gpu::BlendFactor::OneMinusSrcAlpha,
+        operation: horizon_gpu::BlendOperation::Add,
     },
-    alpha: wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
-        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-        operation: wgpu::BlendOperation::Add,
+    alpha: horizon_gpu::BlendComponent {
+        src_factor: horizon_gpu::BlendFactor::One,
+        dst_factor: horizon_gpu::BlendFactor::OneMinusSrcAlpha,
+        operation: horizon_gpu::BlendOperation::Add,
     },
 };
 
@@ -319,18 +319,18 @@ pub struct Debug {
     /// The other passes that draw, by their place in [`PASSES`].
     others: BTreeMap<usize, Over>,
     /// The pipeline of `DRAWN_ARGS`, the buffer it fills and the layout of its group.
-    drawn: Option<(wgpu::ComputePipeline, wgpu::Buffer, wgpu::BindGroupLayout)>,
-    corners: Option<wgpu::Buffer>,
+    drawn: Option<(horizon_gpu::ComputePipeline, horizon_gpu::Buffer, horizon_gpu::BindGroupLayout)>,
+    corners: Option<horizon_gpu::Buffer>,
     /// What one pass of a view leaves for the next one. They go when no view needs them.
     kept: Option<Target>,
     kept_depth: Option<Target>,
 }
 
 /// The texture there if it is right for the view, and otherwise a new one.
-fn fitting<'a>(there: &'a mut Option<Target>, gpu: &Gpu, label: &str, size: [u32; 2], format: wgpu::TextureFormat) -> &'a Target {
+fn fitting<'a>(there: &'a mut Option<Target>, gpu: &Gpu, label: &str, size: [u32; 2], format: horizon_gpu::TextureFormat) -> &'a Target {
     let fits = |target: &Target| [target.texture.width(), target.texture.height()] == size && target.texture.format() == format;
     if !there.as_ref().is_some_and(fits) {
-        *there = Some(Target::new(gpu, label, size, 1, format, wgpu::TextureUsages::RENDER_ATTACHMENT));
+        *there = Some(Target::new(gpu, label, size, 1, format, horizon_gpu::TextureUsages::RENDER_ATTACHMENT));
     }
     there.as_ref().expect("it was made above")
 }
@@ -407,12 +407,12 @@ impl Debug {
     }
 
     /// Draws every cluster that this frame has drawn once more, with nothing in front of it, and counts the triangles on each pixel.
-    fn overdraw(&mut self, ctx: &mut FrameContext<'_>, layer: &wgpu::TextureView) {
+    fn overdraw(&mut self, ctx: &mut FrameContext<'_>, layer: &horizon_gpu::TextureView) {
         let gpu = ctx.gpu;
         let (pipeline, args, layout) = self.drawn.get_or_insert_with(|| {
             let pass = &PASSES[DRAWN_ARGS];
             let mut layouts = pass.bind_group_layouts(&gpu.device);
-            let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
                 module: &gpu.device.create_shader_module(pass.module()),
@@ -422,10 +422,10 @@ impl Debug {
             });
             (pipeline, args_buffer(gpu, "args of all that is drawn", 16), layouts.remove(0))
         });
-        let entry = |binding, buffer: &wgpu::Buffer| (binding, buffer.clone());
+        let entry = |binding, buffer: &horizon_gpu::Buffer| (binding, buffer.clone());
         let entries = [entry(0, &ctx.scene.counters), entry(1, args)];
-        let entries = entries.each_ref().map(|(binding, buffer)| wgpu::BindGroupEntry { binding: *binding, resource: buffer.as_entire_binding() });
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: LABEL, layout, entries: &entries });
+        let entries = entries.each_ref().map(|(binding, buffer)| horizon_gpu::BindGroupEntry { binding: *binding, resource: buffer.as_entire_binding() });
+        let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: LABEL, layout, entries: &entries });
         let compute = ctx.encoder.compute("all that is drawn");
         compute.set_pipeline(pipeline);
         compute.set_bind_group(0, &group, &[]);
@@ -443,7 +443,7 @@ impl Debug {
     }
 
     /// Lays what culling has left out over the image, tinted by the reason.
-    fn left_out(&mut self, ctx: &mut FrameContext<'_>, layer: &wgpu::TextureView, left_out: &LeftOut) {
+    fn left_out(&mut self, ctx: &mut FrameContext<'_>, layer: &horizon_gpu::TextureView, left_out: &LeftOut) {
         let (gpu, size) = (ctx.gpu, ctx.targets.size);
         let color = fitting(&mut self.kept, gpu, "what is left out", size, LISTED_FORMAT);
         let depth = fitting(&mut self.kept_depth, gpu, "depth of what is left out", size, DEPTH_FORMAT);
@@ -451,7 +451,7 @@ impl Debug {
             .entry(LEFT_OUT_COLOR)
             .or_insert_with(|| Over::with(gpu, &PASSES[LEFT_OUT_COLOR], LISTED_FORMAT, None, Some(depth_state())))
             .draw_list(ctx, (color, Some(depth)), &left_out.listed, Some(&left_out.reasons), (&left_out.args, left_out::DRAW_AT));
-        let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let blend = Some(horizon_gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let over = self.others.entry(LEFT_OUT).or_insert_with(|| Over::new(gpu, &PASSES[LEFT_OUT], blend));
         let views = [(1, &ctx.targets.depth.view), (5, &color.view), (6, &depth.view)];
         let group = over.bind(gpu, 0, &views.map(|(binding, view)| (binding, BindingResource::TextureView(view))));
@@ -464,7 +464,7 @@ impl Debug {
         let gpu = ctx.gpu;
         let buffer = self.corners.get_or_insert_with(|| uniform_buffer(gpu, "corners of a frozen view", size_of::<Corners>() as u64));
         gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&corners(&frozen.view, ctx.view.camera.position)));
-        let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let blend = Some(horizon_gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let over = self.others.entry(FRUSTUM).or_insert_with(|| Over::new(gpu, &PASSES[FRUSTUM], blend));
         let entries = [
             (0, ctx.targets.uniform.as_entire_binding()),
@@ -491,7 +491,7 @@ impl Debug {
         let over = self.waits.get_or_insert_with(|| Over::new(gpu, &PASSES[WAITS], None));
         let targets = &*ctx.targets;
         // A pass can't read what it draws onto.
-        let before = Target::new(gpu, "3D layer without a map", targets.size, 1, LAYER_FORMAT, wgpu::TextureUsages::COPY_DST);
+        let before = Target::new(gpu, "3D layer without a map", targets.size, 1, LAYER_FORMAT, horizon_gpu::TextureUsages::COPY_DST);
         ctx.encoder.copy_texture_to_texture(targets.layer.texture.as_image_copy(), before.texture.as_image_copy(), before.texture.size());
         // Of the two the shader reads only what its map is of, so anything does for the other.
         let tiles = targets.waits.tiles.as_ref().unwrap_or(&ctx.scene.instances);
@@ -502,18 +502,18 @@ impl Debug {
             tiles.as_entire_binding(),
             BindingResource::TextureView(followed),
         ];
-        let entries: Vec<_> = resources.into_iter().enumerate().map(|(at, resource)| wgpu::BindGroupEntry { binding: at as u32, resource }).collect();
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: LABEL, layout: &over.layouts[0], entries: &entries });
+        let entries: Vec<_> = resources.into_iter().enumerate().map(|(at, resource)| horizon_gpu::BindGroupEntry { binding: at as u32, resource }).collect();
+        let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: LABEL, layout: &over.layouts[0], entries: &entries });
         let layer = targets.layer.view.clone();
         over.run(ctx, &layer, [0.0; 3], &[group]);
     }
 
     /// The finished picture, with the line round what is marked over whatever the view shows. The picture without it
     /// stays as it is.
-    pub fn outline(&mut self, ctx: &mut FrameContext<'_>) -> wgpu::TextureView {
+    pub fn outline(&mut self, ctx: &mut FrameContext<'_>) -> horizon_gpu::TextureView {
         let layer = &ctx.targets.layer;
         let Some(color) = ctx.view.outline else { return layer.view.clone() };
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST;
+        let usage = horizon_gpu::TextureUsages::RENDER_ATTACHMENT | horizon_gpu::TextureUsages::COPY_DST;
         let make = || Target::new(ctx.gpu, "3D layer with a line", ctx.targets.size, 1, LAYER_FORMAT, usage);
         let lined = ctx.targets.lined.get_or_insert_with(make);
         let whole = layer.texture.size();

@@ -9,10 +9,10 @@ pub(super) const PASS: PassDesc = PassDesc {
 };
 
 pub(super) struct Mask {
-    pub pipeline: wgpu::ComputePipeline,
-    pub geometry: wgpu::BindGroupLayout,
-    pub counters: wgpu::Buffer,
-    pub group: wgpu::BindGroup,
+    pub pipeline: horizon_gpu::ComputePipeline,
+    pub geometry: horizon_gpu::BindGroupLayout,
+    pub counters: horizon_gpu::Buffer,
+    pub group: horizon_gpu::BindGroup,
 }
 
 impl Mask {
@@ -20,7 +20,7 @@ impl Mask {
         let layouts = PASS.bind_group_layouts(&gpu.device);
         let layout = PASS.pipeline_layout(&gpu.device, &layouts);
         let module = own_shader(&gpu.device, PASS.module());
-        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some(PASS.entry),
             layout: Some(&layout),
             module: &module,
@@ -29,10 +29,10 @@ impl Mask {
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         let counters = crate::resources::args_buffer(gpu, "packed dispatch and counts", 32);
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("packed dispatch and count"),
             layout: &layouts[2],
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: counters.as_entire_binding() }],
+            entries: &[horizon_gpu::BindGroupEntry { binding: 0, resource: counters.as_entire_binding() }],
         });
         Self { pipeline, geometry: layouts[1].clone(), counters, group }
     }

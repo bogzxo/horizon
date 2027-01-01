@@ -35,7 +35,7 @@ pub enum RunError {
     #[error(transparent)]
     Graphics(#[from] GraphicsError),
     #[error(transparent)]
-    Surface(#[from] wgpu::CreateSurfaceError),
+    Surface(#[from] horizon_gpu::CreateSurfaceError),
     #[error(transparent)]
     Window(#[from] winit::error::OsError),
     #[error(transparent)]
@@ -133,18 +133,18 @@ fn publish_submission(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OutputPlan {
-    format: wgpu::TextureFormat,
-    space: wgpu::SurfaceColorSpace,
+    format: horizon_gpu::TextureFormat,
+    space: horizon_gpu::SurfaceColorSpace,
 }
 impl OutputPlan {
     fn choose(
-        sdr: wgpu::TextureFormat,
-        caps: &wgpu::SurfaceCapabilities,
+        sdr: horizon_gpu::TextureFormat,
+        caps: &horizon_gpu::SurfaceCapabilities,
         requested: bool,
         backdrop_sdr: bool,
         float_post_supported: bool,
     ) -> Self {
-        use wgpu::{SurfaceColorSpace as Space, SurfaceColorSpaces as Spaces, TextureFormat as F};
+        use horizon_gpu::{SurfaceColorSpace as Space, SurfaceColorSpaces as Spaces, TextureFormat as F};
         let fallback = Self {
             format: sdr,
             space: Space::Auto,
@@ -175,18 +175,18 @@ mod hdr_plan_tests {
         presentation::{DisplayColorStatus, HdrFallback},
     };
     use horizon_graphics::UiHdr;
-    use wgpu::{SurfaceColorSpace as Space, SurfaceColorSpaces as Spaces, TextureFormat as F};
+    use horizon_gpu::{SurfaceColorSpace as Space, SurfaceColorSpaces as Spaces, TextureFormat as F};
 
     #[test]
     fn explicit_pair_then_sdr_replacement_and_backdrop_fallback() {
-        let mut caps = wgpu::SurfaceCapabilities::default();
+        let mut caps = horizon_gpu::SurfaceCapabilities::default();
         caps.formats.push(F::Bgra8UnormSrgb);
         caps.format_capabilities
-            .push(wgpu::SurfaceFormatCapabilities {
+            .push(horizon_gpu::SurfaceFormatCapabilities {
                 format: F::Rgba16Float,
                 color_spaces: Spaces::EXTENDED_SRGB,
             });
-        let choose = |caps: &wgpu::SurfaceCapabilities, request, alpha, supported| {
+        let choose = |caps: &horizon_gpu::SurfaceCapabilities, request, alpha, supported| {
             OutputPlan::choose(caps.formats[0], caps, request, alpha, supported)
         };
         assert_eq!(choose(&caps, true, false, true).space, Space::ExtendedSrgb);
@@ -269,7 +269,7 @@ mod hdr_plan_tests {
         assert_eq!(UiHdr::effective_headroom(), 1.);
     }
 }
-fn display_report(info: &wgpu::DisplayHdrInfo) -> crate::desktop::DisplayColorInfo {
+fn display_report(info: &horizon_gpu::DisplayHdrInfo) -> crate::desktop::DisplayColorInfo {
     use crate::desktop::{DisplayColorGamut, DisplayColorInfo};
     let current = info
         .tone_map_headroom()
@@ -294,8 +294,8 @@ fn display_report(info: &wgpu::DisplayHdrInfo) -> crate::desktop::DisplayColorIn
             .filter(|n| n.is_finite() && *n > 0.)
             .unwrap_or(DisplayColorInfo::SDR.sdr_white_nits),
         gamut: match info.coarse.as_ref().and_then(|c| c.gamut) {
-            Some(wgpu::DisplayGamut::DisplayP3) => DisplayColorGamut::DisplayP3,
-            Some(wgpu::DisplayGamut::Rec2020) => DisplayColorGamut::Rec2020,
+            Some(horizon_gpu::DisplayGamut::DisplayP3) => DisplayColorGamut::DisplayP3,
+            Some(horizon_gpu::DisplayGamut::Rec2020) => DisplayColorGamut::Rec2020,
             _ => DisplayColorGamut::Srgb,
         },
     }
@@ -307,8 +307,8 @@ mod color_tests {
 
     #[test]
     fn display_potential_does_not_create_current_headroom() {
-        let mut info = wgpu::DisplayHdrInfo::default();
-        info.headroom = Some(wgpu::DisplayHeadroom {
+        let mut info = horizon_gpu::DisplayHdrInfo::default();
+        info.headroom = Some(horizon_gpu::DisplayHeadroom {
             current: None,
             potential: Some(4.),
             reference: None,
@@ -369,7 +369,7 @@ pub(crate) struct SurfaceFactory {
 }
 
 impl SurfaceFactory {
-    fn create(&self, instance: &wgpu::Instance, window: Arc<Window>) -> Result<wgpu::Surface<'static>, RunError> {
+    fn create(&self, instance: &horizon_gpu::Instance, window: Arc<Window>) -> Result<horizon_gpu::Surface<'static>, RunError> {
         #[cfg(any(windows, target_os = "linux"))]
         if let Some(owner) = &self.owner {
             return owner.create(instance.clone(), window);
@@ -381,17 +381,17 @@ impl SurfaceFactory {
 /// A window surface and the 2D pipeline that presents a [`Frame`] onto it.
 pub struct Presenter {
     hdr_override: Option<String>,
-    sdr_format: wgpu::TextureFormat,
+    sdr_format: horizon_gpu::TextureFormat,
     backdrop_sdr: bool,
     last_color_request: Option<bool>,
     last_color_probe: Option<Instant>,
     color_report: crate::desktop::DisplayColorInfo,
     probe: Option<gpu_probe::Probe>,
     // The surface drops before the window it was created from.
-    pub(crate) instance: wgpu::Instance,
+    pub(crate) instance: horizon_gpu::Instance,
     pub(crate) surface_factory: SurfaceFactory,
-    surface: Option<wgpu::Surface<'static>>,
-    config: wgpu::SurfaceConfiguration,
+    surface: Option<horizon_gpu::Surface<'static>>,
+    config: horizon_gpu::SurfaceConfiguration,
     configured: bool,
     /// None for frames that go into files, see [`GameEngine::render`].
     window: Option<Arc<Window>>,
@@ -403,9 +403,9 @@ pub struct Presenter {
     /// Its frames go to an image of its own instead of the window, because that is minimized and its scene is still on its way.
     pub(crate) unseen: bool,
     /// The work of the last such frame, for which the next one waits. No display holds it back.
-    unseen_work: Option<wgpu::SubmissionIndex>,
+    unseen_work: Option<horizon_gpu::SubmissionIndex>,
     recovery: SurfaceRecovery,
-    detached_target: Option<wgpu::Texture>,
+    detached_target: Option<horizon_gpu::Texture>,
     capture_target: Option<CaptureTarget>,
     suspended: bool,
     pub(crate) lost: Arc<Mutex<Option<String>>>,
@@ -441,39 +441,39 @@ pub struct Presenter {
 // Same extent and format as the surface. Sampling and writing an sRGB pair
 // decodes and encodes once each. No alpha blending or second UI/effects pass.
 struct CaptureTarget {
-    texture: wgpu::Texture,
-    blitter: wgpu::util::TextureBlitter,
+    texture: horizon_gpu::Texture,
+    blitter: horizon_gpu::util::TextureBlitter,
 }
 impl CaptureTarget {
-    fn new(gpu: &GraphicsDevice, [width, height]: [u32; 2], format: wgpu::TextureFormat) -> Self {
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+    fn new(gpu: &GraphicsDevice, [width, height]: [u32; 2], format: horizon_gpu::TextureFormat) -> Self {
+        let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
             label: Some("Horizon final frame for readback"),
-            size: wgpu::Extent3d {
+            size: horizon_gpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: horizon_gpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: horizon_gpu::TextureUsages::RENDER_ATTACHMENT
+                | horizon_gpu::TextureUsages::COPY_SRC
+                | horizon_gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
         Self {
             texture,
-            blitter: wgpu::util::TextureBlitter::new(&gpu.device, format),
+            blitter: horizon_gpu::util::TextureBlitter::new(&gpu.device, format),
         }
     }
-    fn matches(&self, [width, height]: [u32; 2], format: wgpu::TextureFormat) -> bool {
+    fn matches(&self, [width, height]: [u32; 2], format: horizon_gpu::TextureFormat) -> bool {
         self.texture.width() == width
             && self.texture.height() == height
             && self.texture.format() == format
     }
-    fn present(&self, gpu: &GraphicsDevice, source: &wgpu::TextureView, surface: &wgpu::Texture) {
+    fn present(&self, gpu: &GraphicsDevice, source: &horizon_gpu::TextureView, surface: &horizon_gpu::Texture) {
         let mut encoder = gpu.encoder("Horizon captured frame presentation");
         self.blitter.copy(
             &gpu.device,
@@ -487,7 +487,7 @@ impl CaptureTarget {
 
 impl Presenter {
     /// The format that a window's surface has on nearly every computer.
-    const USUAL: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
+    const USUAL: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Bgra8UnormSrgb;
 
     /// Has the presenter time submitting and presenting into `diagnostics`, as
     /// [`FrameStage::Submit`] and [`FrameStage::Present`] of the frame the host has open.
@@ -538,7 +538,7 @@ impl Presenter {
     }
 
     /// What [`create_for_surface`](Self::create_for_surface) needs to find the device for its scenes.
-    fn device_instance() -> wgpu::Instance {
+    fn device_instance() -> horizon_gpu::Instance {
         // How long the steps of each start took, for the progress of the next one.
         #[cfg(all(feature = "nanite", any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         if let Ok(cache) = crate::desktop::PlatformPaths::cache("Horizon") {
@@ -561,8 +561,8 @@ impl Presenter {
     }
 
     async fn create_for_surface(
-        instance: wgpu::Instance,
-        surface: wgpu::Surface<'static>,
+        instance: horizon_gpu::Instance,
+        surface: horizon_gpu::Surface<'static>,
         window: Arc<Window>,
         vsync: bool,
         enabled: bool,
@@ -575,8 +575,8 @@ impl Presenter {
 
     /// The device for the scenes of a program.
     async fn device(
-        instance: &wgpu::Instance,
-        surface: Option<&wgpu::Surface<'_>>,
+        instance: &horizon_gpu::Instance,
+        surface: Option<&horizon_gpu::Surface<'_>>,
     ) -> Result<GraphicsDevice, GraphicsError> {
         // A menu can enable adaptive scaling after device creation. Negotiate
         // the optional feature now, but allocate no markers until needed.
@@ -590,8 +590,8 @@ impl Presenter {
     }
 
     fn on_device(
-        instance: wgpu::Instance,
-        shown: Option<(wgpu::Surface<'static>, Arc<Window>)>,
+        instance: horizon_gpu::Instance,
+        shown: Option<(horizon_gpu::Surface<'static>, Arc<Window>)>,
         gpu: GraphicsDevice,
         vsync: bool,
         enabled: bool,
@@ -641,7 +641,7 @@ impl Presenter {
     }
     /// A surface for another window on a device that already exists.
     pub fn with_device(
-        instance: wgpu::Instance,
+        instance: horizon_gpu::Instance,
         gpu: GraphicsDevice,
         window: Arc<Window>,
         vsync: bool,
@@ -650,7 +650,7 @@ impl Presenter {
     }
 
     pub(crate) fn with_device_on(
-        instance: wgpu::Instance,
+        instance: horizon_gpu::Instance,
         gpu: GraphicsDevice,
         window: Arc<Window>,
         vsync: bool,
@@ -662,8 +662,8 @@ impl Presenter {
         Ok(presenter)
     }
     fn configure(
-        instance: wgpu::Instance,
-        shown: Option<(wgpu::Surface<'static>, Arc<Window>)>,
+        instance: horizon_gpu::Instance,
+        shown: Option<(horizon_gpu::Surface<'static>, Arc<Window>)>,
         gpu: GraphicsDevice,
         vsync: bool,
         lost: Arc<Mutex<Option<String>>>,
@@ -675,20 +675,20 @@ impl Presenter {
                     .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
                     .ok_or(RunError::UnsupportedDisplay)?;
                 let caps = surface.get_capabilities(&gpu.adapter);
-                if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
-                    config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+                if caps.alpha_modes.contains(&horizon_gpu::CompositeAlphaMode::Opaque) {
+                    config.alpha_mode = horizon_gpu::CompositeAlphaMode::Opaque;
                 }
                 config
             }
-            None => wgpu::SurfaceConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            None => horizon_gpu::SurfaceConfiguration {
+                usage: horizon_gpu::TextureUsages::RENDER_ATTACHMENT,
                 format: Self::USUAL,
-                color_space: wgpu::SurfaceColorSpace::Auto,
+                color_space: horizon_gpu::SurfaceColorSpace::Auto,
                 width: 1,
                 height: 1,
-                present_mode: wgpu::PresentMode::AutoNoVsync,
+                present_mode: horizon_gpu::PresentMode::AutoNoVsync,
                 desired_maximum_frame_latency: 1,
-                alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                alpha_mode: horizon_gpu::CompositeAlphaMode::Opaque,
                 view_formats: vec![],
             },
         };
@@ -696,9 +696,9 @@ impl Presenter {
         let (surface, window) = shown.unzip();
         config.desired_maximum_frame_latency = 1;
         config.present_mode = if vsync {
-            wgpu::PresentMode::AutoVsync
+            horizon_gpu::PresentMode::AutoVsync
         } else {
-            wgpu::PresentMode::AutoNoVsync
+            horizon_gpu::PresentMode::AutoNoVsync
         };
         let pipeline = Pipeline2D::new(&gpu, config.format);
         let mut presenter = Self {
@@ -776,7 +776,7 @@ impl Presenter {
         [self.config.width, self.config.height]
     }
     /// What the surface can do on this adapter, for negotiating a translucent backdrop.
-    pub fn surface_capabilities(&self) -> Option<wgpu::SurfaceCapabilities> {
+    pub fn surface_capabilities(&self) -> Option<horizon_gpu::SurfaceCapabilities> {
         let surface = self.surface.as_ref()?;
         Some(surface.get_capabilities(&self.gpu.adapter))
     }
@@ -792,7 +792,7 @@ impl Presenter {
         if let Some(format) = plan.format {
             self.sdr_format = format;
         }
-        if self.backdrop_sdr || self.config.color_space == wgpu::SurfaceColorSpace::Auto {
+        if self.backdrop_sdr || self.config.color_space == horizon_gpu::SurfaceColorSpace::Auto {
             changed |= self.switch_space(None);
         }
         self.last_color_request = None;
@@ -818,10 +818,10 @@ impl Presenter {
     /// on Windows: a window on 165 Hz got 60 frames a second beside one on 60 Hz, and the other way round hardly any.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wait_for_display(&mut self, waits: bool) {
-        if self.detached || waits == (self.config.present_mode == wgpu::PresentMode::AutoVsync) {
+        if self.detached || waits == (self.config.present_mode == horizon_gpu::PresentMode::AutoVsync) {
             return;
         }
-        self.config.present_mode = if waits { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        self.config.present_mode = if waits { horizon_gpu::PresentMode::AutoVsync } else { horizon_gpu::PresentMode::AutoNoVsync };
         if self.configured {
             self.reconfigure();
         }
@@ -899,7 +899,7 @@ impl Presenter {
     /// Why the surface gave no picture. wgpu calls every error at this place one of validation, so also a device that the
     /// driver has just taken away. A device that was destroyed says so once its last work is done.
     fn refused(&self) -> RunError {
-        let wait = wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(2)) };
+        let wait = horizon_gpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(2)) };
         let lost = self.device_lost().or_else(|| {
             crate::graphics::poll(&self.gpu.device, wait);
             self.device_lost()
@@ -987,7 +987,7 @@ impl Presenter {
         Ok(())
     }
 
-    fn replace_surface(&mut self, surface: wgpu::Surface<'static>) -> Result<(), RunError> {
+    fn replace_surface(&mut self, surface: horizon_gpu::Surface<'static>) -> Result<(), RunError> {
         let caps = surface.get_capabilities(&self.gpu.adapter);
         let fresh = surface
             .get_default_config(
@@ -1053,11 +1053,11 @@ impl Presenter {
         })
     }
 
-    fn switch_space(&mut self, extended: Option<wgpu::SurfaceColorSpace>) -> bool {
+    fn switch_space(&mut self, extended: Option<horizon_gpu::SurfaceColorSpace>) -> bool {
         self.last_color_request = None;
-        let space = extended.unwrap_or(wgpu::SurfaceColorSpace::Auto);
+        let space = extended.unwrap_or(horizon_gpu::SurfaceColorSpace::Auto);
         let format = if extended.is_some() {
-            wgpu::TextureFormat::Rgba16Float
+            horizon_gpu::TextureFormat::Rgba16Float
         } else {
             self.sdr_format
         };
@@ -1108,7 +1108,7 @@ impl Presenter {
                     self.gpu
                         .supports_format(horizon_graphics::TargetFormat::Rgba16Float),
                 );
-                (plan.space != wgpu::SurfaceColorSpace::Auto).then_some(plan.space)
+                (plan.space != horizon_gpu::SurfaceColorSpace::Auto).then_some(plan.space)
             });
             self.color_report = self
                 .surface
@@ -1125,7 +1125,7 @@ impl Presenter {
         let status = DisplayColorStatus::resolve(
             requested,
             self.color_report,
-            self.config.color_space != wgpu::SurfaceColorSpace::Auto,
+            self.config.color_space != horizon_gpu::SurfaceColorSpace::Auto,
             power,
         );
         self.pipeline.display_color = Some(status);
@@ -1219,7 +1219,7 @@ impl Presenter {
         frame: &Frame,
         captures: &mut Vec<Sink>,
     ) -> Result<bool, RunError> {
-        use wgpu::CurrentSurfaceTexture as Status;
+        use horizon_gpu::CurrentSurfaceTexture as Status;
         if let Some(reason) = self.device_lost() {
             self.pipeline.release_light_cells();
             return Err(RunError::DeviceLost(reason));
@@ -1323,19 +1323,19 @@ impl Presenter {
                 t.width() != width || t.height() != height || t.format() != self.config.format
             }) {
                 self.detached_target =
-                    Some(self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    Some(self.gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
                         label: Some("Horizon detached output"),
-                        size: wgpu::Extent3d {
+                        size: horizon_gpu::Extent3d {
                             width,
                             height,
                             depth_or_array_layers: 1,
                         },
                         mip_level_count: 1,
                         sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
+                        dimension: horizon_gpu::TextureDimension::D2,
                         format: self.config.format,
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                            | wgpu::TextureUsages::COPY_SRC,
+                        usage: horizon_gpu::TextureUsages::RENDER_ATTACHMENT
+                            | horizon_gpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
                         texture_binding_view_dimension: None,
                     }));
@@ -1389,7 +1389,7 @@ impl Presenter {
                 .gpu
                 .device
                 .features()
-                .contains(wgpu::Features::TIMESTAMP_QUERY)
+                .contains(horizon_gpu::Features::TIMESTAMP_QUERY)
         {
             self.probe = Some(gpu_probe::Probe::new(&self.gpu, false));
         } else if !sample_adaptive
@@ -1467,7 +1467,7 @@ impl Presenter {
             let work = self.gpu.queue.submit([]);
             if let Some(before) = std::mem::replace(&mut self.unseen_work, work) {
                 let timeout = Some(Duration::from_secs(1));
-                _ = crate::graphics::poll(&self.gpu.device, wgpu::PollType::Wait { submission_index: Some(before), timeout });
+                _ = crate::graphics::poll(&self.gpu.device, horizon_gpu::PollType::Wait { submission_index: Some(before), timeout });
             }
         } else {
             (self.unseen_work, self.detached_target) = (None, self.detached_target.take().filter(|_| self.detached));
@@ -1528,7 +1528,7 @@ impl Presenter {
     }
     /// Gives the surface the copy usage a capture needs, when it can have it.
     fn allow_capture(&mut self) -> bool {
-        let usage = wgpu::TextureUsages::COPY_SRC;
+        let usage = horizon_gpu::TextureUsages::COPY_SRC;
         if self.config.usage.contains(usage) {
             return true;
         }
@@ -1548,7 +1548,7 @@ impl Presenter {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Renderer3D {
     #[cfg(feature = "nanite")]
-    device: wgpu::Device,
+    device: horizon_gpu::Device,
     #[cfg(feature = "nanite")]
     scene: Option<Box<crate::scene3d::SceneRenderer3D>>,
     #[cfg(feature = "nanite")]
@@ -2634,7 +2634,7 @@ struct NextDevice {
 }
 
 /// A graphics card by its numbers, and the way to it.
-type Card = (wgpu::Backend, u32, u32);
+type Card = (horizon_gpu::Backend, u32, u32);
 
 fn card_of(gpu: &GraphicsDevice) -> Card {
     let info = gpu.adapter.get_info();
@@ -4360,7 +4360,7 @@ impl<S: Scene> Host<S> {
             if let Some(p) = &self.presenter {
                 p.readbacks.poll(&p.gpu);
             } else if let Some(gpu) = self.engine.resources.get::<GraphicsDevice>() {
-                crate::graphics::poll(&gpu.device, wgpu::PollType::Poll);
+                crate::graphics::poll(&gpu.device, horizon_gpu::PollType::Poll);
             }
             if self.engine.publish_editor_frame() {
                 let next = Instant::now() + Duration::from_millis(8);
@@ -4767,11 +4767,11 @@ mod pacing_tests {
 
     #[test]
     fn the_card_of_before_is_waited_for_but_not_forever() {
-        let (card, other_way) = ((wgpu::Backend::Dx12, 0x10de, 1), (wgpu::Backend::Vulkan, 0x10de, 1));
+        let (card, other_way) = ((horizon_gpu::Backend::Dx12, 0x10de, 1), (horizon_gpu::Backend::Vulkan, 0x10de, 1));
         let mut next = NextDevice::default();
         assert!(next.accepts(card), "a start takes what there is");
         next.before = Some(card);
-        assert!(next.accepts(card) && !next.accepts(other_way) && !next.accepts((wgpu::Backend::Dx12, 0x1414, 0x8c)));
+        assert!(next.accepts(card) && !next.accepts(other_way) && !next.accepts((horizon_gpu::Backend::Dx12, 0x1414, 0x8c)));
         for _ in 0..10 {
             assert!(!next.accepts(other_way));
             next.failed(Instant::now());

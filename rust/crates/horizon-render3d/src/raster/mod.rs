@@ -6,7 +6,7 @@ pub mod mesh;
 pub mod software;
 pub mod vertex;
 
-use wgpu::{BindGroupLayoutEntry, ShaderStages};
+use horizon_gpu::{BindGroupLayoutEntry, ShaderStages};
 
 use crate::pass::storage;
 use crate::resources::Gpu;

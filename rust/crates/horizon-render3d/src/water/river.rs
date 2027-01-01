@@ -279,7 +279,7 @@ struct Held {
 
 /// The buffer with the cuts of all rivers of a world.
 pub struct Rivers {
-    pub buffer: wgpu::Buffer,
+    pub buffer: horizon_gpu::Buffer,
     /// Those in it, and the number of the first cut of each.
     held: Vec<Held>,
     /// Another number whenever `buffer` is another one. 0 as long as there was no river, and views need no map of them.

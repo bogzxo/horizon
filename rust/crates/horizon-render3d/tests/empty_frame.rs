@@ -19,12 +19,12 @@ fn an_empty_frame_is_valid_on_a_baseline_device() {
     }
     let device = pollster::block_on(GraphicsDevice::request(&GraphicsDevice::instance_3d(), None)).unwrap();
     device.can_draw_3d().unwrap();
-    let scope = device.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = device.device.push_error_scope(horizon_gpu::ErrorFilter::Validation);
 
-    let optional = wgpu::ShaderStages::TASK | wgpu::ShaderStages::MESH;
+    let optional = horizon_gpu::ShaderStages::TASK | horizon_gpu::ShaderStages::MESH;
     for pass in pass_table() {
         let bindings = || pass.groups.iter().flat_map(|g| g.iter());
-        let int64_image = |ty| matches!(ty, wgpu::BindingType::StorageTexture { format: wgpu::TextureFormat::R64Uint, .. });
+        let int64_image = |ty| matches!(ty, horizon_gpu::BindingType::StorageTexture { format: horizon_gpu::TextureFormat::R64Uint, .. });
         if bindings().any(|e| e.visibility.intersects(optional) || int64_image(e.ty)) {
             continue;
         }
@@ -47,7 +47,7 @@ fn an_empty_frame_is_valid_on_a_baseline_device() {
             assert_eq!([size.width, size.height], extent);
         }
     }
-    device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    device.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
     let error = pollster::block_on(scope.pop());
     assert!(error.is_none(), "{error:?}");
 }

@@ -9,7 +9,7 @@ use super::{Batch, FullscreenPass, PassOptions, PostContext, PostEffect, blit};
 
 /// The pyramid is summed up, so it keeps half floats. C# keeps `R11G11B10F` here, which WebGPU
 /// cannot render to without a feature.
-const PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const PYRAMID_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rgba16Float;
 
 /// The most levels there can be, a picture halved this often is a few pixels across.
 const MOST_LEVELS: usize = BLOOM_MOST_LEVELS as usize;
@@ -38,11 +38,11 @@ struct BloomPasses {
 }
 
 impl BloomPasses {
-    fn new(gpu: &GraphicsDevice, format: wgpu::TextureFormat) -> Result<Self, GraphicsError> {
-        let additive = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
+    fn new(gpu: &GraphicsDevice, format: horizon_gpu::TextureFormat) -> Result<Self, GraphicsError> {
+        let additive = horizon_gpu::BlendComponent {
+            src_factor: horizon_gpu::BlendFactor::One,
+            dst_factor: horizon_gpu::BlendFactor::One,
+            operation: horizon_gpu::BlendOperation::Add,
         };
         Ok(Self {
             down: FullscreenPass::new_with(
@@ -61,7 +61,7 @@ impl BloomPasses {
                 1,
                 BlurParams::SIZE,
                 PYRAMID_FORMAT,
-                Some(wgpu::BlendState {
+                Some(horizon_gpu::BlendState {
                     color: additive,
                     alpha: additive,
                 }),

@@ -13,23 +13,23 @@ use crate::{Caps3D, RenderWorld3D, Settings3D, view};
 /// A device and what it can do.
 #[derive(Clone)]
 pub struct Gpu {
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
+    pub device: horizon_gpu::Device,
+    pub queue: horizon_gpu::Queue,
     pub caps: Caps3D,
     pub inputs: crate::inputs::Inputs,
     pub start: crate::late::Start,
 }
 
-pub const VISIBILITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
-pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-pub const HZB_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-pub const GB_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-pub const GB_NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
-pub const GB_PARAMS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub const VISIBILITY_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rg32Uint;
+pub const DEPTH_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Depth32Float;
+pub const HZB_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::R32Float;
+pub const GB_COLOR_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rgba8Unorm;
+pub const GB_NORMAL_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::R32Uint;
+pub const GB_PARAMS_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rgba8Unorm;
+pub const HDR_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rgba16Float;
 /// Two packed half floats.
-pub const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
-pub const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+pub const MOTION_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::R32Uint;
+pub const LAYER_FORMAT: horizon_gpu::TextureFormat = horizon_gpu::TextureFormat::Rgb10a2Unorm;
 
 /// Froxels of the light masks, and lights they have room for.
 pub const FROXELS: [u32; 3] = [16, 9, 24];
@@ -70,13 +70,13 @@ impl Capacity {
     }
 }
 
-pub(crate) fn buffer(gpu: &Gpu, label: &str, bytes: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
-    gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes, usage, mapped_at_creation: false })
+pub(crate) fn buffer(gpu: &Gpu, label: &str, bytes: u64, usage: horizon_gpu::BufferUsages) -> horizon_gpu::Buffer {
+    gpu.device.create_buffer(&horizon_gpu::BufferDescriptor { label: Some(label), size: bytes, usage, mapped_at_creation: false })
 }
 
 /// A storage buffer the CPU can fill and tests can read back.
-pub fn storage_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
-    use wgpu::BufferUsages as U;
+pub fn storage_buffer(gpu: &Gpu, label: &str, bytes: u64) -> horizon_gpu::Buffer {
+    use horizon_gpu::BufferUsages as U;
     buffer(gpu, label, bytes, U::STORAGE | U::COPY_DST | U::COPY_SRC)
 }
 
@@ -86,18 +86,18 @@ pub const MOST_UNIFORM: usize = 64 << 10;
 const _: () = assert!(MAX_LIGHTS as usize * size_of::<GpuLight>() <= MOST_UNIFORM);
 
 /// One that shaders read as storage or as a uniform, so of [`MOST_UNIFORM`] at the most.
-pub fn read_both_ways(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
-    use wgpu::BufferUsages as U;
+pub fn read_both_ways(gpu: &Gpu, label: &str, bytes: u64) -> horizon_gpu::Buffer {
+    use horizon_gpu::BufferUsages as U;
     debug_assert!(bytes <= MOST_UNIFORM as u64);
     buffer(gpu, label, bytes, U::STORAGE | U::UNIFORM | U::COPY_DST | U::COPY_SRC)
 }
 
-pub fn uniform_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
-    buffer(gpu, label, bytes, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST)
+pub fn uniform_buffer(gpu: &Gpu, label: &str, bytes: u64) -> horizon_gpu::Buffer {
+    buffer(gpu, label, bytes, horizon_gpu::BufferUsages::UNIFORM | horizon_gpu::BufferUsages::COPY_DST)
 }
 
-pub(crate) fn args_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
-    use wgpu::BufferUsages as U;
+pub(crate) fn args_buffer(gpu: &Gpu, label: &str, bytes: u64) -> horizon_gpu::Buffer {
+    use horizon_gpu::BufferUsages as U;
     buffer(gpu, label, bytes, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC)
 }
 
@@ -105,9 +105,9 @@ pub(crate) fn args_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
 #[derive(Default)]
 pub struct ShadowNews {
     /// A bit for each page that the last run has drawn, `M_DRAWN` of shadow/store.wgsl. None before there are pages.
-    pub drawn: Option<wgpu::Buffer>,
+    pub drawn: Option<horizon_gpu::Buffer>,
     /// The counters of the culling run for the pages, as cull.wgsl numbers them, if this frame had one.
-    pub counters: Option<wgpu::Buffer>,
+    pub counters: Option<horizon_gpu::Buffer>,
     /// The frame it is from.
     pub frame: u32,
     /// Goes up by one with a run whose bits say all that is new, and by two where they don't. A frame in which no page has anything to
@@ -132,43 +132,43 @@ pub struct SceneResources {
     /// How many page slots the geometry heap may grow to. `capacity.heap_pages` is what it has.
     pub most_heap_pages: u32,
     /// Filled from `RenderWorld3D` (2A).
-    pub instances: wgpu::Buffer,
-    pub instance_materials: wgpu::Buffer,
-    pub materials: wgpu::Buffer,
-    pub lights: wgpu::Buffer,
+    pub instances: horizon_gpu::Buffer,
+    pub instance_materials: horizon_gpu::Buffer,
+    pub materials: horizon_gpu::Buffer,
+    pub lights: horizon_gpu::Buffer,
     /// One [`GpuEnvironment`].
-    pub environment: wgpu::Buffer,
+    pub environment: horizon_gpu::Buffer,
     /// What `environment` holds, once something was written.
     pub(crate) environment_now: Option<GpuEnvironment>,
     /// Filled when a mesh is registered, and by streaming (1C).
-    pub meshes: wgpu::Buffer,
-    pub headers: wgpu::Buffer,
-    pub bvh_nodes: wgpu::Buffer,
-    pub geometry_heap: wgpu::Buffer,
+    pub meshes: horizon_gpu::Buffer,
+    pub headers: horizon_gpu::Buffer,
+    pub bvh_nodes: horizon_gpu::Buffer,
+    pub geometry_heap: horizon_gpu::Buffer,
     /// Where each virtual page starts in the heap, in words, or `NONE` if it isn't resident. Then their stamps.
-    pub page_table: wgpu::Buffer,
+    pub page_table: horizon_gpu::Buffer,
     /// Work lists of culling (1D), read by both rasterisers.
-    pub work_queue: wgpu::Buffer,
-    pub cluster_queue: wgpu::Buffer,
-    pub visible_clusters: wgpu::Buffer,
-    pub raster_list: wgpu::Buffer,
-    pub counters: wgpu::Buffer,
-    pub requests: wgpu::Buffer,
+    pub work_queue: horizon_gpu::Buffer,
+    pub cluster_queue: horizon_gpu::Buffer,
+    pub visible_clusters: horizon_gpu::Buffer,
+    pub raster_list: horizon_gpu::Buffer,
+    pub counters: horizon_gpu::Buffer,
+    pub requests: horizon_gpu::Buffer,
     /// Even and odd levels. One buffer can't be read as arguments and written in the same dispatch.
-    pub node_args: [wgpu::Buffer; 2],
+    pub node_args: [horizon_gpu::Buffer; 2],
     /// One [`GpuFrameArgs`].
-    pub frame_args: wgpu::Buffer,
+    pub frame_args: horizon_gpu::Buffer,
     /// [`NODE_ARGS`] times `(0, 1, 1, 0)`, copied over the argument buffers at the start of a view.
-    pub args_template: wgpu::Buffer,
+    pub args_template: horizon_gpu::Buffer,
     /// 32 words a froxel, written by the light masks (3A), read by lighting and fog.
-    pub light_masks: wgpu::Buffer,
+    pub light_masks: horizon_gpu::Buffer,
     /// One [`GpuFroxelView`] (3A).
-    pub froxel_view: wgpu::Buffer,
+    pub froxel_view: horizon_gpu::Buffer,
     /// Of the shadow pages (3B), read by lighting and fog. All three start with a single element.
-    pub shadow_views: wgpu::Buffer,
+    pub shadow_views: horizon_gpu::Buffer,
     /// Slot + 1 of each virtual shadow page. 0 stands for no page, which is lit.
-    pub shadow_table: wgpu::Buffer,
-    pub shadow_atlas: wgpu::TextureView,
+    pub shadow_table: horizon_gpu::Buffer,
+    pub shadow_atlas: horizon_gpu::TextureView,
     /// Which shadow pages are new, for who keeps something that depends on them.
     pub shadow_news: ShadowNews,
     /// Something sways in the wind, so lighting makes what finds the shadows of plants (`SHADOW_PLANTS` in shadow.wgsl).
@@ -241,7 +241,7 @@ impl SceneResources {
             coarser_shadows: 1.0,
             glass_seen: Default::default(),
             lamps: Default::default(),
-            shadow_atlas: single_texel(gpu, "shadow atlas", DEPTH_FORMAT, wgpu::TextureDimension::D2),
+            shadow_atlas: single_texel(gpu, "shadow atlas", DEPTH_FORMAT, horizon_gpu::TextureDimension::D2),
             shadow_news: Default::default(),
             material_maps: Maps::empty(gpu),
             sky: SkyMaps::empty(gpu),
@@ -271,15 +271,15 @@ impl SceneResources {
     }
 }
 
-fn single_texel(gpu: &Gpu, label: &str, format: wgpu::TextureFormat, dimension: wgpu::TextureDimension) -> wgpu::TextureView {
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+fn single_texel(gpu: &Gpu, label: &str, format: horizon_gpu::TextureFormat, dimension: horizon_gpu::TextureDimension) -> horizon_gpu::TextureView {
+    let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        size: horizon_gpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension,
         format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: horizon_gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
@@ -289,12 +289,12 @@ fn single_texel(gpu: &Gpu, label: &str, format: wgpu::TextureFormat, dimension: 
 /// A screen-sized texture with its whole view.
 #[derive(Clone)]
 pub struct Target {
-    pub texture: wgpu::Texture,
-    pub view: wgpu::TextureView,
+    pub texture: horizon_gpu::Texture,
+    pub view: horizon_gpu::TextureView,
 }
 
 impl Target {
-    pub fn new(gpu: &Gpu, label: &str, [width, height]: [u32; 2], mips: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Self {
+    pub fn new(gpu: &Gpu, label: &str, [width, height]: [u32; 2], mips: u32, format: horizon_gpu::TextureFormat, usage: horizon_gpu::TextureUsages) -> Self {
         let [target] = Self::layers(gpu, label, [width, height], mips, format, usage);
         target
     }
@@ -305,23 +305,23 @@ impl Target {
         label: &str,
         [width, height]: [u32; 2],
         mips: u32,
-        format: wgpu::TextureFormat,
-        usage: wgpu::TextureUsages,
+        format: horizon_gpu::TextureFormat,
+        usage: horizon_gpu::TextureUsages,
     ) -> [Self; N] {
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: N as u32 },
+            size: horizon_gpu::Extent3d { width, height, depth_or_array_layers: N as u32 },
             mip_level_count: mips,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: horizon_gpu::TextureDimension::D2,
             format,
-            usage: usage | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            usage: usage | horizon_gpu::TextureUsages::TEXTURE_BINDING | horizon_gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
         std::array::from_fn(|layer| {
-            let view = texture.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2),
+            let view = texture.create_view(&horizon_gpu::TextureViewDescriptor {
+                dimension: Some(horizon_gpu::TextureViewDimension::D2),
                 base_array_layer: layer as u32,
                 array_layer_count: Some(1),
                 ..Default::default()
@@ -335,20 +335,20 @@ impl Target {
 pub struct Frozen {
     /// The view of the last frame before it, and the buffer that culling reads it from.
     pub view: GpuView,
-    pub uniform: wgpu::Buffer,
+    pub uniform: horizon_gpu::Buffer,
     /// What that frame hid. The HZB of the view goes on, because fog and ambient occlusion read it too.
     pub hzb: Target,
 }
 
 impl Frozen {
     /// Copies the HZB that the last frame left, so it has to be recorded before anything of this frame.
-    pub fn new(gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, last: &GpuView, left: &Target) -> Self {
+    pub fn new(gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder, last: &GpuView, left: &Target) -> Self {
         let texture = &left.texture;
         let (size, mips) = ([texture.width(), texture.height()], texture.mip_level_count());
-        let hzb = Target::new(gpu, "HZB of a frozen view", size, mips, HZB_FORMAT, wgpu::TextureUsages::COPY_DST);
+        let hzb = Target::new(gpu, "HZB of a frozen view", size, mips, HZB_FORMAT, horizon_gpu::TextureUsages::COPY_DST);
         for mip_level in 0..mips {
-            let level = |of| wgpu::TexelCopyTextureInfo { mip_level, ..of };
-            let extent = wgpu::Extent3d { width: (size[0] >> mip_level).max(1), height: (size[1] >> mip_level).max(1), depth_or_array_layers: 1 };
+            let level = |of| horizon_gpu::TexelCopyTextureInfo { mip_level, ..of };
+            let extent = horizon_gpu::Extent3d { width: (size[0] >> mip_level).max(1), height: (size[1] >> mip_level).max(1), depth_or_array_layers: 1 };
             encoder.copy_texture_to_texture(level(texture.as_image_copy()), level(hzb.texture.as_image_copy()), extent);
         }
         Self { view: view::frozen(last), uniform: uniform_buffer(gpu, "frozen view", size_of::<GpuView>() as u64), hzb }
@@ -362,7 +362,7 @@ pub struct ViewResources {
     /// Rendered pixels.
     pub size: [u32; 2],
     /// One [`GpuView`], written before the frame is recorded.
-    pub uniform: wgpu::Buffer,
+    pub uniform: horizon_gpu::Buffer,
     /// `(visible cluster + 1, triangle)`, 0 for the sky.
     pub visibility: Target,
     /// Which lamps reach each pixel, until it is lit. After that it holds what `visibility` does for the glass, a layer after
@@ -386,32 +386,32 @@ pub struct ViewResources {
     /// replaces it by one of the size it wants and calls [`changed`](Self::changed).
     ///
     /// Bent normal in rgb and occlusion in alpha, 0 for open (3C).
-    pub occlusion: wgpu::TextureView,
+    pub occlusion: horizon_gpu::TextureView,
     /// Lux of indirect light arriving at a pixel, and in alpha the share of the sky in what is around it (4G). There are two images
     /// where one goes on from the other. A bind group for each of them holds as long as they do, and `indirect_now` says which one
     /// a frame has.
-    pub indirect: [wgpu::TextureView; 2],
+    pub indirect: [horizon_gpu::TextureView; 2],
     pub indirect_now: usize,
     /// What the HDR image was in the last frame when all surfaces were lit, for `trial::LIGHT_TURNS`. One texel without.
-    pub lit_before: wgpu::TextureView,
+    pub lit_before: horizon_gpu::TextureView,
     /// What the map of `trial::SHOW_TURNS` is drawn from.
     pub waits: crate::debug::Waits,
     /// Group 1 of a pass that asks the light probes, see `gi::probe_bindings`. None while there are none.
-    pub probes: Option<wgpu::BindGroup>,
+    pub probes: Option<horizon_gpu::BindGroup>,
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B). After the lighting the glass keeps the
     /// picture behind it there.
-    pub reflections: wgpu::TextureView,
+    pub reflections: horizon_gpu::TextureView,
     /// The nearest depth below each texel, with the layout of the HZB, for rays over the screen. One texel without reflections.
-    pub nearest: wgpu::TextureView,
+    pub nearest: horizon_gpu::TextureView,
     /// The reflection probes, for every pass with `probe::LOOKUP`.
     pub boxes: crate::probe::Shown,
     /// The light of the last frame that was finished before the tone map, and which frame that was.
-    pub last: Option<(u32, wgpu::TextureView)>,
+    pub last: Option<(u32, horizon_gpu::TextureView)>,
     /// Volume of scattered light in rgb and opacity in alpha (4C). Even frames have the first of them and odd ones the other,
     /// and in between each holds the light that the next frame goes on from.
-    pub fog: [wgpu::TextureView; 2],
+    pub fog: [horizon_gpu::TextureView; 2],
     /// How much of each pixel are particles, which TAA then takes from this frame. One texel without any.
-    pub fresh: wgpu::TextureView,
+    pub fresh: horizon_gpu::TextureView,
     /// The scene has only begun and the light around the camera isn't there yet, so nobody is used to how bright it is.
     pub begins: bool,
     /// This is a face of a cube, which shows the backs of surfaces too.
@@ -421,37 +421,37 @@ pub struct ViewResources {
     pub environment: Option<GpuEnvironment>,
     pub part: Option<usize>,
     /// Where the faces of a cube get their data from, see [`FrameContext::write`](crate::frame::FrameContext::write).
-    pub belt: Option<wgpu::util::StagingBelt>,
+    pub belt: Option<horizon_gpu::util::StagingBelt>,
     /// Metres up to which this view draws strands in place of hair cards, 0 for cards everywhere, and the pixels in which this frame has
     /// some: left, top, width and height.
     pub strands: f32,
     pub hair: Option<[u32; 4]>,
     pub(crate) hair_strands: u32,
     pub(crate) strand_ids: Option<Target>,
-    pub(crate) strand_pick_view: Option<wgpu::Buffer>,
+    pub(crate) strand_pick_view: Option<horizon_gpu::Buffer>,
     pub(crate) strands_answer: bool,
     /// While the steps are timed, what they consist of.
     pub(crate) parts: Option<crate::parts::Parts>,
 }
 
-fn no_fog(gpu: &Gpu) -> [wgpu::TextureView; 2] {
-    let texel = single_texel(gpu, "fog", wgpu::TextureFormat::Rgba16Float, wgpu::TextureDimension::D3);
+fn no_fog(gpu: &Gpu) -> [horizon_gpu::TextureView; 2] {
+    let texel = single_texel(gpu, "fog", horizon_gpu::TextureFormat::Rgba16Float, horizon_gpu::TextureDimension::D3);
     [texel.clone(), texel]
 }
 
-fn no_fresh(gpu: &Gpu) -> wgpu::TextureView {
-    single_texel(gpu, "no particles", wgpu::TextureFormat::R8Unorm, wgpu::TextureDimension::D2)
+fn no_fresh(gpu: &Gpu) -> horizon_gpu::TextureView {
+    single_texel(gpu, "no particles", horizon_gpu::TextureFormat::R8Unorm, horizon_gpu::TextureDimension::D2)
 }
 
 impl ViewResources {
     /// `generation` has to be one no earlier resources of this view had.
     pub fn new(gpu: &Gpu, size: [u32; 2], generation: u64) -> Self {
-        use wgpu::TextureUsages as U;
+        use horizon_gpu::TextureUsages as U;
         let target = |label: &str, format, usage| Target::new(gpu, label, size, 1, format, usage);
         let (hzb_size, hzb_mips) = view::hzb_size(size);
-        let input = |label: &str, dimension| single_texel(gpu, label, wgpu::TextureFormat::Rgba16Float, dimension);
-        let flat = wgpu::TextureDimension::D2;
-        const { assert!(matches!((GB_COLOR_FORMAT, GB_PARAMS_FORMAT), (wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8Unorm))) };
+        let input = |label: &str, dimension| single_texel(gpu, label, horizon_gpu::TextureFormat::Rgba16Float, dimension);
+        let flat = horizon_gpu::TextureDimension::D2;
+        const { assert!(matches!((GB_COLOR_FORMAT, GB_PARAMS_FORMAT), (horizon_gpu::TextureFormat::Rgba8Unorm, horizon_gpu::TextureFormat::Rgba8Unorm))) };
         let surface = U::STORAGE_BINDING | U::RENDER_ATTACHMENT;
         let [gb_color, gb_params] = Target::layers(gpu, "G-buffer colour and parameters", size, 1, GB_COLOR_FORMAT, surface);
         Self {
@@ -524,7 +524,7 @@ mod tests {
 
     #[test]
     fn baseline_capacities_fit_a_baseline_binding() {
-        let limit = u64::from(wgpu::Limits::default().max_storage_buffer_binding_size);
+        let limit = u64::from(horizon_gpu::Limits::default().max_storage_buffer_binding_size);
         assert_eq!(limit, 128 << 20);
         for settings in [Settings3D::low(), Settings3D::default(), Settings3D::high()] {
             let c = Capacity::new(&settings, &Caps3D::default());

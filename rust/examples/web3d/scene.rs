@@ -14,7 +14,7 @@ use horizon::graphics::GraphicsDevice;
 use horizon::render3d::GpuLayer;
 use horizon::scene::World;
 use horizon::scene3d::{Extractor3D, Meshes3D, SceneRenderer3D, ViewRequest3D};
-use wgpu::util::TextureBlitter;
+use horizon_gpu::util::TextureBlitter;
 
 use super::{Failure, Shown};
 
@@ -158,7 +158,7 @@ pub mod play {
 impl SceneStage {
     pub fn new(
         gpu: GraphicsDevice,
-        onto: wgpu::TextureFormat,
+        onto: horizon_gpu::TextureFormat,
         documents: Arc<dyn ContentSource>,
         scene: &str,
         meshes: CookService,
@@ -201,7 +201,7 @@ impl Shown for SceneStage {
     }
 
     /// The scene has a camera of its own, which stays where it is.
-    fn draw(&mut self, onto: &wgpu::TextureView, extent: [u32; 2], _turn: f32) {
+    fn draw(&mut self, onto: &horizon_gpu::TextureView, extent: [u32; 2], _turn: f32) {
         // A game's engine does this before each frame. In a browser nothing runs beside the page.
         self.work.pump();
         #[cfg(feature = "scripting")]

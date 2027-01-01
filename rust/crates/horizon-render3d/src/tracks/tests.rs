@@ -110,7 +110,7 @@ fn the_ground_keeps_prints_where_they_were_made() {
             let mut encoder = rig.device.encoder("tracks");
             tracks.go_on(gpu, &mut Commands::new(gpu, &mut encoder), &mut map, &world, eye);
             let cells = map.cells.texture();
-            let words = rig.read(encoder, &[(cells, wgpu::TextureAspect::All, 1)]).remove(0);
+            let words = rig.read(encoder, &[(cells, horizon_gpu::TextureAspect::All, 1)]).remove(0);
             words.into_iter().map(u32::to_le_bytes).collect()
         };
         let first = frame(1.0, Vec3::ZERO, &[FOOT]);

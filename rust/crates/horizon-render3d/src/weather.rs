@@ -48,13 +48,13 @@ impl Weather3D {
 /// [`Cover::heights`] on the card. There is none before a world has a weather.
 #[derive(Default)]
 pub struct CoverMap {
-    made: Option<(wgpu::Texture, wgpu::TextureView)>,
+    made: Option<(horizon_gpu::Texture, horizon_gpu::TextureView)>,
     /// What the texture holds.
     holds: Vec<Above>,
 }
 
 impl CoverMap {
-    pub fn view(&self) -> Option<&wgpu::TextureView> {
+    pub fn view(&self) -> Option<&horizon_gpu::TextureView> {
         self.made.as_ref().map(|(_, view)| view)
     }
 
@@ -62,14 +62,14 @@ impl CoverMap {
     fn take(&mut self, gpu: &Gpu, cover: Option<&Cover>) -> bool {
         let is_new = self.made.is_none();
         let (texture, _) = self.made.get_or_insert_with(|| {
-            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
                 label: Some("what covers the ground"),
-                size: wgpu::Extent3d { width: SIDE as u32, height: (SIDE * LEVELS) as u32, depth_or_array_layers: 1 },
+                size: horizon_gpu::Extent3d { width: SIDE as u32, height: (SIDE * LEVELS) as u32, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rg32Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                dimension: horizon_gpu::TextureDimension::D2,
+                format: horizon_gpu::TextureFormat::Rg32Float,
+                usage: horizon_gpu::TextureUsages::TEXTURE_BINDING | horizon_gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
@@ -78,12 +78,12 @@ impl CoverMap {
         });
         let Some(cover) = cover else { return is_new };
         for rows in changed_rows(&self.holds, cover.heights()) {
-            let origin = wgpu::Origin3d { y: rows.start as u32, ..Default::default() };
+            let origin = horizon_gpu::Origin3d { y: rows.start as u32, ..Default::default() };
             gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
+                horizon_gpu::TexelCopyTextureInfo { texture, mip_level: 0, origin, aspect: horizon_gpu::TextureAspect::All },
                 bytemuck::cast_slice(&cover.heights()[rows.start * SIDE..rows.end * SIDE]),
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((SIDE * size_of::<Above>()) as u32), rows_per_image: None },
-                wgpu::Extent3d { width: SIDE as u32, height: rows.len() as u32, depth_or_array_layers: 1 },
+                horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((SIDE * size_of::<Above>()) as u32), rows_per_image: None },
+                horizon_gpu::Extent3d { width: SIDE as u32, height: rows.len() as u32, depth_or_array_layers: 1 },
             );
         }
         if self.holds != cover.heights() {

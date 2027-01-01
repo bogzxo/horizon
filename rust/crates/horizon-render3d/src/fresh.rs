@@ -94,7 +94,7 @@ mod tests {
         for desc in crate::frame::pass_table() {
             let (text, fresh) = (desc.source(), with(&desc.source(), 9_000_001));
             changed += usize::from(text != fresh);
-            let module = wgpu::naga::front::wgsl::parse_str(&fresh).unwrap_or_else(|e| panic!("{}: {}", desc.entry, e.emit_to_string(&fresh)));
+            let module = horizon_gpu::naga::front::wgsl::parse_str(&fresh).unwrap_or_else(|e| panic!("{}: {}", desc.entry, e.emit_to_string(&fresh)));
             assert!(module.entry_points.iter().any(|entry| entry.name == desc.entry));
         }
         assert!(changed > 0);

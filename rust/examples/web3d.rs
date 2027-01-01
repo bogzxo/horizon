@@ -26,7 +26,7 @@ use horizon::render3d::{
     Camera, Caps3D, GiMode, GpuLayer, GpuLayers, InlineJobs, LightProbeVolume, MeshHandle,
     Projection3D, ReflectionProbe, Render3D, RenderWorld3D, Settings3D, View3D,
 };
-use wgpu::util::TextureBlitter;
+use horizon_gpu::util::TextureBlitter;
 
 #[path = "web3d/scene.rs"]
 mod scene;
@@ -37,7 +37,7 @@ type Failure = Box<dyn std::error::Error>;
 trait Shown {
     fn gpu(&self) -> &GraphicsDevice;
     /// Draws the scene from `turn` radians round it.
-    fn draw(&mut self, onto: &wgpu::TextureView, extent: [u32; 2], turn: f32);
+    fn draw(&mut self, onto: &horizon_gpu::TextureView, extent: [u32; 2], turn: f32);
     fn is_settled(&self) -> bool;
     /// For whoever reads the log.
     fn report(&self) -> String;
@@ -79,7 +79,7 @@ impl Stage {
     async fn new(
         gpu: GraphicsDevice,
         caps: Caps3D,
-        onto: wgpu::TextureFormat,
+        onto: horizon_gpu::TextureFormat,
         files: &FetchSource,
         parts: &str,
     ) -> Result<Self, Failure> {
@@ -117,7 +117,7 @@ impl Shown for Stage {
         &self.gpu
     }
 
-    fn draw(&mut self, onto: &wgpu::TextureView, extent: [u32; 2], turn: f32) {
+    fn draw(&mut self, onto: &horizon_gpu::TextureView, extent: [u32; 2], turn: f32) {
         let camera = camera(turn);
         let previous = self.world.views.first().map_or(camera, |view| view.camera);
         let settings = Settings3D {
@@ -387,7 +387,7 @@ mod browser {
         let say = |key: &str, value: String| drop(canvas.set_attribute(key, &value));
 
         let instance = GraphicsDevice::instance_3d();
-        let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))?;
+        let surface = instance.create_surface(horizon_gpu::SurfaceTarget::Canvas(canvas.clone()))?;
         let (gpu, caps) = GraphicsDevice::request_3d(&instance, Some(&surface)).await?;
         gpu.device.on_uncaptured_error(Arc::new(|error| {
             web_sys::console::error_1(&error.to_string().into())
@@ -436,7 +436,7 @@ mod browser {
                     .ok_or("no surface")?;
                 surface.configure(
                     &stage.gpu().device,
-                    &wgpu::SurfaceConfiguration {
+                    &horizon_gpu::SurfaceConfiguration {
                         format,
                         view_formats: vec![],
                         ..config
@@ -444,8 +444,8 @@ mod browser {
                 );
             }
             match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(frame)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                horizon_gpu::CurrentSurfaceTexture::Success(frame)
+                | horizon_gpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                     stage.draw(&frame.texture.create_view(&Default::default()), size, turn);
                     stage.gpu().queue.present(frame);
                 }
@@ -567,7 +567,7 @@ mod native {
         while !stage.is_settled() {
             stage.draw(target.view(), SIZE, 0.0);
             let device = &stage.gpu().device;
-            device.poll(wgpu::PollType::wait_indefinitely())?;
+            device.poll(horizon_gpu::PollType::wait_indefinitely())?;
         }
         println!("{}", stage.report());
         let pixels = target.read_rgba(stage.gpu()).await?;

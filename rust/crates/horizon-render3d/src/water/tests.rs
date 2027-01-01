@@ -158,7 +158,7 @@ fn place(stage: &Stage, pixel: usize, depth: f32) -> Vec3 {
 fn surface(rig: &Rig, stage: &Stage) -> Vec<f32> {
     let (_, depth) = stage.passes.water.nearest(0).expect("no water was drawn");
     let encoder = rig.device.encoder("read back");
-    let words = rig.read(encoder, &[(depth.texture(), wgpu::TextureAspect::DepthOnly, 1)]).remove(0);
+    let words = rig.read(encoder, &[(depth.texture(), horizon_gpu::TextureAspect::DepthOnly, 1)]).remove(0);
     words.into_iter().map(f32::from_bits).collect()
 }
 

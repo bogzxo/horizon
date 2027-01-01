@@ -410,7 +410,7 @@ fn fog_behind_walls_is_left_out_unseen() {
             run(&rig, &mut stage, 100);
             let hdr = stage.shoot(&rig).hdr;
             let volume = stage.passes.fog.views[0].as_ref().unwrap().volumes[(stage.frame & 1) as usize].texture().clone();
-            let words = rig.read(rig.device.encoder("read back"), &[(&volume, wgpu::TextureAspect::All, 2)]).remove(0);
+            let words = rig.read(rig.device.encoder("read back"), &[(&volume, horizon_gpu::TextureAspect::All, 2)]).remove(0);
             let dark = words.as_chunks::<2>().0.iter().filter(|[_, b]| b >> 16 == 0).count();
             (hdr, dark as f32 / (words.len() / 2) as f32)
         });

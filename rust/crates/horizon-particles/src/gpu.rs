@@ -5,7 +5,7 @@ use std::sync::{
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec2;
-use horizon_graphics::{GraphicsDevice, GraphicsError, wgpu};
+use horizon_graphics::{GraphicsDevice, GraphicsError, gpu};
 
 use crate::types::{ParticleInstance, ParticleState};
 
@@ -88,11 +88,11 @@ impl From<GpuInstance> for ParticleInstance {
 pub struct GpuParticleSimulator {
     id: u64,
     device: GraphicsDevice,
-    pipeline: wgpu::ComputePipeline,
-    bind_group: wgpu::BindGroup,
-    params: wgpu::Buffer,
-    pool: wgpu::Buffer,
-    instances: wgpu::Buffer,
+    pipeline: gpu::ComputePipeline,
+    bind_group: gpu::BindGroup,
+    params: gpu::Buffer,
+    pool: gpu::Buffer,
+    instances: gpu::Buffer,
     probe: OnceLock<AliveProbe>,
     last_count: std::sync::atomic::AtomicU32,
     capacity: u32,
@@ -118,17 +118,17 @@ impl GpuParticleSimulator {
         }
         let shader = device
             .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
+            .create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("horizon-particles-sim"),
-                source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+                source: gpu::ShaderSource::Wgsl(SHADER.into()),
             });
         let bind_group_layout =
             device
                 .device
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
                     label: Some("horizon-particles-sim-bgl"),
                     entries: &[
-                        bgl(0, wgpu::BufferBindingType::Uniform),
+                        bgl(0, gpu::BufferBindingType::Uniform),
                         bgl_storage(1, false),
                         bgl_storage(2, false),
                     ],
@@ -136,19 +136,19 @@ impl GpuParticleSimulator {
         let pipeline_layout =
             device
                 .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                     label: Some("horizon-particles-sim-pl"),
                     bind_group_layouts: &[Some(&bind_group_layout)],
                     immediate_size: 0,
                 });
         let pipeline = device
             .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            .create_compute_pipeline(&gpu::ComputePipelineDescriptor {
                 label: Some("horizon-particles-sim-pipeline"),
                 layout: Some(&pipeline_layout),
                 module: &shader,
                 entry_point: Some("main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: gpu::PipelineCompilationOptions::default(),
                 cache: horizon_graphics::pipeline_store::of(&device.device).cache(),
             });
 
@@ -157,41 +157,41 @@ impl GpuParticleSimulator {
         check_buffer(&device, particle_bytes)?;
         check_buffer(&device, instance_bytes)?;
 
-        let params = device.device.create_buffer(&wgpu::BufferDescriptor {
+        let params = device.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("horizon-particles-params"),
             size: std::mem::size_of::<Params>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let pool = device.device.create_buffer(&wgpu::BufferDescriptor {
+        let pool = device.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("horizon-particles-pool"),
             size: particle_bytes,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::COPY_SRC,
+            usage: gpu::BufferUsages::STORAGE
+                | gpu::BufferUsages::COPY_DST
+                | gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let instances = device.device.create_buffer(&wgpu::BufferDescriptor {
+        let instances = device.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("horizon-particles-instances"),
             size: instance_bytes,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::STORAGE
+                | gpu::BufferUsages::COPY_SRC
+                | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind_group = device.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = device.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("horizon-particles-sim-bg"),
             layout: &bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
                     resource: params.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
                     resource: pool.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 2,
                     resource: instances.as_entire_binding(),
                 },
@@ -228,11 +228,11 @@ impl GpuParticleSimulator {
         &self.device
     }
 
-    pub fn pool_buffer(&self) -> &wgpu::Buffer {
+    pub fn pool_buffer(&self) -> &gpu::Buffer {
         &self.pool
     }
 
-    pub fn instances_buffer(&self) -> &wgpu::Buffer {
+    pub fn instances_buffer(&self) -> &gpu::Buffer {
         &self.instances
     }
 
@@ -333,7 +333,7 @@ impl GpuParticleSimulator {
 
         let mut encoder = self.device.encoder("horizon-particles-sim");
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("horizon-particles-sim-pass"),
                 timestamp_writes: None,
             });
@@ -372,7 +372,7 @@ impl GpuParticleSimulator {
             .write_buffer(&probe.counter, 0, bytemuck::cast_slice(&[0u32, end]));
         let mut encoder = self.device.encoder("Horizon particle count");
         if end > 0 {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("Horizon live particles"),
                 timestamp_writes: None,
             });
@@ -396,7 +396,7 @@ impl GpuParticleSimulator {
         probe
             .staging
             .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
+            .map_async(gpu::MapMode::Read, move |result| {
                 let value = result.map_err(|e| e.to_string()).and_then(|()| {
                     let count = buffer
                         .slice(..)
@@ -420,7 +420,7 @@ impl GpuParticleSimulator {
             .get()
             .is_some_and(|p| p.busy.load(Ordering::Acquire))
         {
-            let _ = horizon_graphics::poll(&self.device.device, wgpu::PollType::Poll);
+            let _ = horizon_graphics::poll(&self.device.device, gpu::PollType::Poll);
         }
     }
 
@@ -432,10 +432,10 @@ impl GpuParticleSimulator {
             return Ok(Vec::new());
         }
         check_buffer(&self.device, byte_len)?;
-        let readback = self.device.device.create_buffer(&wgpu::BufferDescriptor {
+        let readback = self.device.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("horizon-particles-readback"),
             size: byte_len,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut encoder = self.device.encoder("horizon-particles-readback");
@@ -444,13 +444,13 @@ impl GpuParticleSimulator {
 
         let (tx, rx) = futures_channel::oneshot::channel();
         let slice = readback.slice(0..byte_len);
-        slice.map_async(wgpu::MapMode::Read, move |result| {
+        slice.map_async(gpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
         #[cfg(not(target_arch = "wasm32"))]
         self.device
             .device
-            .poll(wgpu::PollType::Wait {
+            .poll(gpu::PollType::Wait {
                 submission_index: _submission,
                 timeout: Some(std::time::Duration::from_secs(15)),
             })
@@ -472,19 +472,19 @@ impl GpuParticleSimulator {
 
 struct AliveProbe {
     busy: Arc<AtomicBool>,
-    pipeline: wgpu::ComputePipeline,
-    group: wgpu::BindGroup,
-    counter: wgpu::Buffer,
-    staging: wgpu::Buffer,
+    pipeline: gpu::ComputePipeline,
+    group: gpu::BindGroup,
+    counter: gpu::Buffer,
+    staging: gpu::Buffer,
 }
 impl AliveProbe {
     fn new(sim: &GpuParticleSimulator) -> Self {
         let device = &sim.device.device;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("Horizon live particle reduction"),
-            source: wgpu::ShaderSource::Wgsl(ALIVE_COUNT_WGSL.into()),
+            source: gpu::ShaderSource::Wgsl(ALIVE_COUNT_WGSL.into()),
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
             label: Some("Horizon live particle count"),
             layout: None,
             module: &module,
@@ -492,29 +492,29 @@ impl AliveProbe {
             compilation_options: Default::default(),
             cache: horizon_graphics::pipeline_store::of(device).cache(),
         });
-        let counter = device.create_buffer(&wgpu::BufferDescriptor {
+        let counter = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("Horizon live count"),
             size: 8,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::STORAGE
+                | gpu::BufferUsages::COPY_SRC
+                | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        let staging = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("Horizon live count staging"),
             size: 4,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::MAP_READ | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("Horizon count inputs"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
                     resource: sim.instances.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
                     resource: counter.as_entire_binding(),
                 },
@@ -530,11 +530,11 @@ impl AliveProbe {
     }
 }
 
-fn bgl(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn bgl(binding: u32, ty: gpu::BufferBindingType) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::Buffer {
             ty,
             has_dynamic_offset: false,
             min_binding_size: None,
@@ -543,8 +543,8 @@ fn bgl(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry 
     }
 }
 
-fn bgl_storage(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
-    bgl(binding, wgpu::BufferBindingType::Storage { read_only })
+fn bgl_storage(binding: u32, read_only: bool) -> gpu::BindGroupLayoutEntry {
+    bgl(binding, gpu::BufferBindingType::Storage { read_only })
 }
 
 fn check_buffer(device: &GraphicsDevice, bytes: u64) -> Result<(), GraphicsError> {

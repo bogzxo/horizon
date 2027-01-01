@@ -11,15 +11,15 @@
 /// what they cost. Debug builds always have them.
 const SETTING: &str = "HORIZON_SHADER_CHECKS";
 
-fn checks(setting: Option<&str>) -> wgpu::ShaderRuntimeChecks {
+fn checks(setting: Option<&str>) -> horizon_gpu::ShaderRuntimeChecks {
     let all = cfg!(debug_assertions) || setting.is_some_and(|value| !value.trim().is_empty());
-    wgpu::ShaderRuntimeChecks { force_loop_bounding: all, ..wgpu::ShaderRuntimeChecks::checked() }
+    horizon_gpu::ShaderRuntimeChecks { force_loop_bounding: all, ..horizon_gpu::ShaderRuntimeChecks::checked() }
 }
 
 /// Makes a module of a shader that belongs to the engine and whose loops are known to end, see below. Everything else
-/// goes through `wgpu::Device::create_shader_module`. The shader is validated here too. In a browser all checks stay.
+/// goes through `horizon_gpu::Device::create_shader_module`. The shader is validated here too. In a browser all checks stay.
 #[doc(hidden)]
-pub fn own_shader(device: &wgpu::Device, shader: wgpu::ShaderModuleDescriptor<'_>) -> wgpu::ShaderModule {
+pub fn own_shader(device: &horizon_gpu::Device, shader: horizon_gpu::ShaderModuleDescriptor<'_>) -> horizon_gpu::ShaderModule {
     let checks = checks(std::env::var(SETTING).ok().as_deref());
     // SAFETY: only the counters in loops are left out, so what must be true is that every loop ends. Each loop in the
     // shaders that come here counts up by a fixed step to a number that has a limit of its own, whatever is in the
@@ -38,7 +38,7 @@ mod tests {
     #[test]
     fn only_the_counters_in_loops_are_ever_left_out() {
         for setting in [None, Some(""), Some(" "), Some("all"), Some("a typing error")] {
-            let wgpu::ShaderRuntimeChecks {
+            let horizon_gpu::ShaderRuntimeChecks {
                 bounds_checks,
                 force_loop_bounding,
                 ray_query_initialization_tracking,

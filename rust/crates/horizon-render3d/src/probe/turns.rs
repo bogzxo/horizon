@@ -1,7 +1,7 @@
 //! Lets pixels take turns to follow the rays of reflections, with [`REFLECT_TURNS`](crate::trial::REFLECT_TURNS). turns.wgsl says which of
 //! them can go on with what they mirrored before.
 
-use wgpu::{BindingResource, ShaderStages, StorageTextureAccess, TextureFormat, TextureUsages};
+use horizon_gpu::{BindingResource, ShaderStages, StorageTextureAccess, TextureFormat, TextureUsages};
 
 use crate::frame::FrameContext;
 use crate::inputs::Input;
@@ -13,7 +13,7 @@ const C: ShaderStages = ShaderStages::COMPUTE;
 const SURFACE_FORMAT: TextureFormat = TextureFormat::R32Uint;
 
 /// Group 1 of the pass.
-pub(super) const HISTORY: &[wgpu::BindGroupLayoutEntry] = &[
+pub(super) const HISTORY: &[horizon_gpu::BindGroupLayoutEntry] = &[
     uniform::<[u32; 4]>(0, C),
     texture_load(1, C),
     texture_uint(2, C),
@@ -26,7 +26,7 @@ pub(super) struct Turns {
     before: Target,
     inputs: Input,
     /// They write one of two images with the surfaces and read the other.
-    groups: [wgpu::BindGroup; 2],
+    groups: [horizon_gpu::BindGroup; 2],
     surfaces: [Target; 2],
     now: usize,
     /// The last frame in which all of it was written.
@@ -39,7 +39,7 @@ impl Turns {
         crate::trial::REFLECT_TURNS.on() && matches!(ctx.view.camera.projection, crate::Projection3D::Perspective { .. })
     }
 
-    pub fn new(gpu: &Gpu, layout: &wgpu::BindGroupLayout, size: [u32; 2]) -> Self {
+    pub fn new(gpu: &Gpu, layout: &horizon_gpu::BindGroupLayout, size: [u32; 2]) -> Self {
         use BindingResource::TextureView;
         let before = Target::new(gpu, "reflections of a frame", size, 1, HDR_FORMAT, TextureUsages::COPY_DST);
         let surfaces = [0, 1].map(|_| Target::new(gpu, "surfaces of a frame", size, 1, SURFACE_FORMAT, TextureUsages::STORAGE_BINDING));
@@ -57,7 +57,7 @@ impl Turns {
     }
 
     /// Follows the rays. `group` is that of `cs_reflect`.
-    pub fn run(&mut self, ctx: &mut FrameContext<'_>, pipeline: &wgpu::ComputePipeline, group: &wgpu::BindGroup, reflections: &wgpu::Texture) {
+    pub fn run(&mut self, ctx: &mut FrameContext<'_>, pipeline: &horizon_gpu::ComputePipeline, group: &horizon_gpu::BindGroup, reflections: &horizon_gpu::Texture) {
         self.now ^= 1;
         let follows = self.last.replace(ctx.frame).is_some_and(|last| ctx.frame.wrapping_sub(last) == 1) && !ctx.view.cut;
         let oldest = if ctx.world.moved.is_empty() { crate::trial::REFLECT_TURNS.get() as u32 - 1 } else { 1 };

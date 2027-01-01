@@ -267,61 +267,61 @@ const DRAW: PassDesc = PassDesc {
     max_storage: 0,
     shader: &[crate::shaders::COMMON, SHADER],
     groups: &[&[
-        uniform::<horizon_nanite::gpu::GpuView>(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-        texture_depth(1, wgpu::ShaderStages::FRAGMENT),
+        uniform::<horizon_nanite::gpu::GpuView>(0, horizon_gpu::ShaderStages::VERTEX_FRAGMENT),
+        texture_depth(1, horizon_gpu::ShaderStages::FRAGMENT),
     ]],
 };
 pub(crate) const PASSES: &[PassDesc] = &[DRAW];
 
 struct Pipelines {
-    layout: wgpu::BindGroupLayout,
-    triangles: wgpu::RenderPipeline,
-    lines: wgpu::RenderPipeline,
+    layout: horizon_gpu::BindGroupLayout,
+    triangles: horizon_gpu::RenderPipeline,
+    lines: horizon_gpu::RenderPipeline,
 }
 
 impl Pipelines {
     fn new(gpu: &Gpu) -> Self {
         let _slow = SlowRender::scope("world guide pipelines", "prepare");
         let device = &gpu.device;
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some(LABEL),
             entries: DRAW.groups[0],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
             label: Some(LABEL), bind_group_layouts: &[Some(&layout)], immediate_size: 0,
         });
         let module = device.create_shader_module(DRAW.module());
-        let pipeline = |topology| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = |topology| device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some(LABEL),
             layout: Some(&pipeline_layout),
-            primitive: wgpu::PrimitiveState { topology, ..Default::default() },
-            vertex: wgpu::VertexState {
+            primitive: horizon_gpu::PrimitiveState { topology, ..Default::default() },
+            vertex: horizon_gpu::VertexState {
                 module: &module, entry_point: Some(DRAW.entry), compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
+                buffers: &[Some(horizon_gpu::VertexBufferLayout {
                     array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Float32, 3 => Snorm8x4, 4 => Float32],
+                    step_mode: horizon_gpu::VertexStepMode::Vertex,
+                    attributes: &horizon_gpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Float32, 3 => Snorm8x4, 4 => Float32],
                 })],
             },
             depth_stencil: None,
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &module, entry_point: Some(DRAW.also[0]), compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: LAYER_FORMAT, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL,
+                targets: &[Some(horizon_gpu::ColorTargetState {
+                    format: LAYER_FORMAT, blend: Some(horizon_gpu::BlendState::ALPHA_BLENDING), write_mask: horizon_gpu::ColorWrites::ALL,
                 })],
             }),
             multiview_mask: None,
             cache: horizon_graphics::pipeline_store::of(device).cache(),
         });
-        let triangles = pipeline(wgpu::PrimitiveTopology::TriangleList);
-        let lines = pipeline(wgpu::PrimitiveTopology::LineList);
+        let triangles = pipeline(horizon_gpu::PrimitiveTopology::TriangleList);
+        let lines = pipeline(horizon_gpu::PrimitiveTopology::LineList);
         Self { layout, triangles, lines }
     }
 }
 
 struct Mesh {
-    buffer: wgpu::Buffer,
+    buffer: horizon_gpu::Buffer,
     count: u32,
 }
 
@@ -335,9 +335,9 @@ impl Mesh {
         let size = bytes.len() as u64;
         let began = SlowRender::start();
         if current.as_ref().is_none_or(|mesh| mesh.buffer.size() < size) {
-            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            let buffer = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some(LABEL), size, mapped_at_creation: false,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: horizon_gpu::BufferUsages::VERTEX | horizon_gpu::BufferUsages::COPY_DST,
             });
             *current = Some(Self { buffer, count: 0 });
         }
@@ -358,14 +358,14 @@ struct Cached {
 #[derive(Default)]
 pub(crate) struct Pass {
     pipelines: Option<Pipelines>,
-    groups: Vec<Option<(u64, wgpu::BindGroup)>>,
+    groups: Vec<Option<(u64, horizon_gpu::BindGroup)>>,
     kept: HashMap<DebugDrawing3D, Cached>,
     lines: Option<(Arc<Vec<Vertex>>, Mesh)>,
     revision: u64,
     #[cfg(test)]
     uploads: usize,
     #[cfg(test)]
-    times: Option<(wgpu::QuerySet, u32)>,
+    times: Option<(horizon_gpu::QuerySet, u32)>,
 }
 
 impl Pass {
@@ -395,7 +395,7 @@ impl Pass {
         }
     }
 
-    fn render(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, targets: &ViewResources, view: usize, draw: &DebugDraw3D) {
+    fn render(&mut self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder, targets: &ViewResources, view: usize, draw: &DebugDraw3D) {
         if draw.prewarm {
             self.pipelines.get_or_insert_with(|| Pipelines::new(gpu));
         }
@@ -417,27 +417,27 @@ impl Pass {
         let group = &mut self.groups[view];
         let generation = targets.generation();
         if group.as_ref().is_none_or(|(made_for, _)| *made_for != generation) {
-            let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let bind = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some(LABEL), layout: &pipelines.layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: targets.uniform.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&targets.depth.view) },
+                    horizon_gpu::BindGroupEntry { binding: 0, resource: targets.uniform.as_entire_binding() },
+                    horizon_gpu::BindGroupEntry { binding: 1, resource: horizon_gpu::BindingResource::TextureView(&targets.depth.view) },
                 ],
             });
             *group = Some((generation, bind));
         }
         let Some((_, group)) = group else { return };
         #[cfg(test)]
-        let timestamp_writes = self.times.as_ref().map(|(query_set, start)| wgpu::RenderPassTimestampWrites {
+        let timestamp_writes = self.times.as_ref().map(|(query_set, start)| horizon_gpu::RenderPassTimestampWrites {
             query_set, beginning_of_pass_write_index: Some(*start), end_of_pass_write_index: Some(*start + 1),
         });
         #[cfg(not(test))]
         let timestamp_writes = None;
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some(LABEL),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: &targets.layer.view, depth_slice: None, resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store },
             })],
             timestamp_writes,
             ..Default::default()
@@ -474,10 +474,10 @@ mod tests {
 
     const SIZE: [u32; 2] = [64, 64];
 
-    fn wall(gpu: &Gpu) -> wgpu::RenderPipeline {
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    fn wall(gpu: &Gpu) -> horizon_gpu::RenderPipeline {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some("depth-only test wall"),
-            source: wgpu::ShaderSource::Wgsl(r#"
+            source: horizon_gpu::ShaderSource::Wgsl(r#"
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     let corners = array(vec2(-1.0,-1.0), vec2(0.0,-1.0), vec2(-1.0,1.0), vec2(0.0,1.0));
     let order = array(0u, 1u, 2u, 2u, 1u, 3u);
@@ -485,12 +485,12 @@ mod tests {
 }
 "#.into()),
         });
-        gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some("depth-only test wall"), layout: None,
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            vertex: horizon_gpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
             primitive: Default::default(), multisample: Default::default(), fragment: None,
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Always),
+            depth_stencil: Some(horizon_gpu::DepthStencilState {
+                format: DEPTH_FORMAT, depth_write_enabled: Some(true), depth_compare: Some(horizon_gpu::CompareFunction::Always),
                 stencil: Default::default(), bias: Default::default(),
             }),
             multiview_mask: None, cache: None,
@@ -520,13 +520,13 @@ mod tests {
         targets
     }
 
-    fn clear(encoder: &mut wgpu::CommandEncoder, targets: &ViewResources, wall: &wgpu::RenderPipeline) {
+    fn clear(encoder: &mut horizon_gpu::CommandEncoder, targets: &ViewResources, wall: &horizon_gpu::RenderPipeline) {
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("scene depth"),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                depth_stencil_attachment: Some(horizon_gpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth.view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(0.0), store: horizon_gpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
                 ..Default::default()
@@ -534,11 +534,11 @@ mod tests {
             pass.set_pipeline(wall);
             pass.draw(0..6, 0..1);
         }
-        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        drop(encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("scene color"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: &targets.layer.view, depth_slice: None, resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Clear(horizon_gpu::Color::BLACK), store: horizon_gpu::StoreOp::Store },
             })],
             ..Default::default()
         }));
@@ -547,7 +547,7 @@ mod tests {
     #[test]
     #[ignore = "requires HORIZON_GPU_TEST=1 and a graphics adapter"]
     fn drawings_clip_blend_respect_scene_depth_and_only_upload_changes() {
-        for device in devices(wgpu::Features::empty()) {
+        for device in devices(horizon_gpu::Features::empty()) {
             let gpu = &device.gpu;
             let mut pass = Pass::default();
             let targets = targets(gpu, Vec2::new(0.007, -0.008));
@@ -592,7 +592,7 @@ mod tests {
     #[test]
     #[ignore = "requires HORIZON_GPU_TEST=1 and a graphics adapter"]
     fn only_the_parts_of_tool_strokes_behind_geometry_are_dashed() {
-        for device in devices(wgpu::Features::empty()) {
+        for device in devices(horizon_gpu::Features::empty()) {
             let gpu = &device.gpu;
             let targets = targets(gpu, Vec2::new(0.007, -0.008));
             let wall = wall(gpu);
@@ -630,9 +630,9 @@ mod tests {
         const SIZE: [u32; 2] = [1920, 1080];
         const RUNS: u32 = 32;
         let aspect = SIZE[0] as f32 / SIZE[1] as f32;
-        for device in devices(wgpu::Features::TIMESTAMP_QUERY) {
+        for device in devices(horizon_gpu::Features::TIMESTAMP_QUERY) {
             let gpu = &device.gpu;
-            assert!(gpu.device.features().contains(wgpu::Features::TIMESTAMP_QUERY), "{} needs timestamp queries", device.name);
+            assert!(gpu.device.features().contains(horizon_gpu::Features::TIMESTAMP_QUERY), "{} needs timestamp queries", device.name);
             let camera = crate::Camera { projection: crate::Projection3D::Orthographic { height: 2.0 }, ..Default::default() };
             let targets = ViewResources::new(gpu, SIZE, 1);
             let gpu_view = GpuView {
@@ -672,10 +672,10 @@ mod tests {
             pass.render(gpu, &mut warm, &targets, 0, &draw);
             gpu.queue.submit([warm.finish()]);
             wait_for(&gpu.device);
-            let queries = gpu.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some(LABEL), ty: wgpu::QueryType::Timestamp, count: RUNS * 2 });
-            let times = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            let queries = gpu.device.create_query_set(&horizon_gpu::QuerySetDescriptor { label: Some(LABEL), ty: horizon_gpu::QueryType::Timestamp, count: RUNS * 2 });
+            let times = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some(LABEL), size: u64::from(RUNS) * 16, mapped_at_creation: false,
-                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                usage: horizon_gpu::BufferUsages::QUERY_RESOLVE | horizon_gpu::BufferUsages::COPY_SRC,
             });
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             for run in 0..RUNS {

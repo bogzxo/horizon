@@ -483,9 +483,9 @@ fn the_picked_strands_are_the_ones_drawn_in_the_pose() {
             let ids = &stage.targets.strand_ids.as_ref().unwrap().texture;
             let params = &stage.targets.gb_color.texture;
             let depth = &stage.targets.depth.texture;
-            let all = wgpu::TextureAspect::All;
+            let all = horizon_gpu::TextureAspect::All;
             let [ids, params, depth] = <[_; 3]>::try_from(rig.read(encoder, &[(ids, all, 2), (params, all, 1),
-                (depth, wgpu::TextureAspect::DepthOnly, 1)])).unwrap();
+                (depth, horizon_gpu::TextureAspect::DepthOnly, 1)])).unwrap();
             let params = &params[depth.len()..];
             let mut by_strand = std::collections::BTreeMap::<u32, Vec<u32>>::new();
             for (pixel, [instance, packed]) in ids.as_chunks::<2>().0.iter().copied().enumerate() {
@@ -856,7 +856,7 @@ fn hair_that_goes_by_leaves_nothing_on_the_sky() {
             let image = resolved(&rig, &stage);
             let params = read(&rig, &stage.targets.gb_color.texture, 1).split_off(width * height);
             let encoder = rig.device.encoder("read back");
-            let depth = rig.read(encoder, &[(&stage.targets.depth.texture, wgpu::TextureAspect::DepthOnly, 1)]).remove(0);
+            let depth = rig.read(encoder, &[(&stage.targets.depth.texture, horizon_gpu::TextureAspect::DepthOnly, 1)]).remove(0);
             let is_drawn: Vec<_> = depth.iter().map(|depth| f32::from_bits(*depth) > 0.0).collect();
             for before in ago.iter_mut().filter(|before| **before != NEVER) {
                 *before += 1;

@@ -21,7 +21,7 @@ const PLACES: usize = 512;
 const BYTES: u64 = (NAMES.len() * PLACES * 4) as u64;
 
 pub struct Counts {
-    pub buffer: wgpu::Buffer,
+    pub buffer: horizon_gpu::Buffer,
     copies: Vec<Late>,
 }
 
@@ -30,12 +30,12 @@ impl Counts {
         Self { buffer: storage_buffer(gpu, "work of the light", BYTES), copies: vec![] }
     }
 
-    pub fn begin(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub fn begin(&self, encoder: &mut horizon_gpu::CommandEncoder) {
         encoder.clear_buffer(&self.buffer, 0, None);
     }
 
     /// Behind the pass that counts. A frame whose predecessors are all still on their way is left out.
-    pub fn end(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+    pub fn end(&mut self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder) {
         let free = self.copies.iter().position(|copy| copy.state() == Late::FREE);
         let at = match free {
             Some(at) => at,

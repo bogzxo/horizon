@@ -10,7 +10,7 @@ mod places;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuView};
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureViewDimension};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureViewDimension};
 
 use crate::api::RenderWorld3D;
 use crate::at_once::{array_at_once, join};
@@ -61,8 +61,8 @@ const AFTER_STEP: u32 = 2;
 const NIGHTFALL: f32 = 0.01;
 
 const fn written(binding: u32) -> BindGroupLayoutEntry {
-    let ty = wgpu::BindingType::StorageTexture {
-        access: wgpu::StorageTextureAccess::WriteOnly,
+    let ty = horizon_gpu::BindingType::StorageTexture {
+        access: horizon_gpu::StorageTextureAccess::WriteOnly,
         format: HDR_FORMAT,
         view_dimension: DEEP,
     };
@@ -144,34 +144,34 @@ struct GpuFogView {
 
 /// Pipelines, and what stands in for probes where there are none. Made when the first fog is seen.
 struct Tools {
-    layouts: [Vec<wgpu::BindGroupLayout>; 3],
-    light: wgpu::ComputePipeline,
-    sum: wgpu::ComputePipeline,
-    draw: wgpu::RenderPipeline,
-    no_probes: wgpu::BindGroup,
+    layouts: [Vec<horizon_gpu::BindGroupLayout>; 3],
+    light: horizon_gpu::ComputePipeline,
+    sum: horizon_gpu::ComputePipeline,
+    draw: horizon_gpu::RenderPipeline,
+    no_probes: horizon_gpu::BindGroup,
 }
 
 impl Tools {
-    fn new(gpu: &Gpu, sampler: &wgpu::Sampler) -> Self {
+    fn new(gpu: &Gpu, sampler: &horizon_gpu::Sampler) -> Self {
         let layouts = [LIGHT, SUM, DRAW].map(|at| PASSES[at].bind_group_layouts(&gpu.device));
         let compute = |at: usize| {
             let pass = &PASSES[at];
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
                 label: Some(pass.entry),
-                source: wgpu::ShaderSource::Wgsl(pass.source().into()),
+                source: horizon_gpu::ShaderSource::Wgsl(pass.source().into()),
             });
             // It looks only once for each place in the air, so there is no second pipeline without plants.
             let constants = if at == LIGHT { WITH_PLANTS } else { &[] };
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[at])),
                 module: &module,
                 entry_point: Some(pass.entry),
-                compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+                compilation_options: horizon_gpu::PipelineCompilationOptions { constants, ..Default::default() },
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
-        let (everywhere, lost) = (wgpu::CompareFunction::Always, wgpu::BlendFactor::OneMinusSrcAlpha);
+        let (everywhere, lost) = (horizon_gpu::CompareFunction::Always, horizon_gpu::BlendFactor::OneMinusSrcAlpha);
         let module = gpu.device.create_shader_module(PASSES[DRAW].module());
         let draw = || over_hdr(gpu, &PASSES[DRAW], &module, &layouts[DRAW], everywhere, lost, &[]);
         let ([light, sum], draw) = join(|| array_at_once(|at| compute([LIGHT, SUM][at])), draw);
@@ -189,19 +189,19 @@ struct Groups {
     /// The generations of the scene, the view and the sky, and those of the probes.
     made_for: ([u64; 3], Option<[u64; 3]>),
     /// By the volume that the light goes to.
-    light: [wgpu::BindGroup; 2],
-    sum: [wgpu::BindGroup; 2],
-    probes: Option<wgpu::BindGroup>,
-    lamps: wgpu::BindGroup,
-    shadows: wgpu::BindGroup,
-    draw: [wgpu::BindGroup; 2],
+    light: [horizon_gpu::BindGroup; 2],
+    sum: [horizon_gpu::BindGroup; 2],
+    probes: Option<horizon_gpu::BindGroup>,
+    lamps: horizon_gpu::BindGroup,
+    shadows: horizon_gpu::BindGroup,
+    draw: [horizon_gpu::BindGroup; 2],
 }
 
 struct ViewState {
     inputs: Input,
     size: [u32; 3],
     /// One gets the light of this frame. The other has that of the frame before, and once that was read it gets the sum.
-    volumes: [wgpu::TextureView; 2],
+    volumes: [horizon_gpu::TextureView; 2],
     groups: Option<Groups>,
     /// The last frame with fog, its froxels and its camera.
     last: Option<(u32, GpuFroxelView, Vec3)>,
@@ -218,17 +218,17 @@ impl ViewState {
     fn new(gpu: &Gpu, size: [u32; 3]) -> Self {
         let volume = |label| {
             let [width, height, depth_or_array_layers] = size;
-            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers },
+                size: horizon_gpu::Extent3d { width, height, depth_or_array_layers },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D3,
+                dimension: horizon_gpu::TextureDimension::D3,
                 format: HDR_FORMAT,
-                usage: wgpu::TextureUsages::STORAGE_BINDING
-                    | wgpu::TextureUsages::TEXTURE_BINDING
+                usage: horizon_gpu::TextureUsages::STORAGE_BINDING
+                    | horizon_gpu::TextureUsages::TEXTURE_BINDING
                     // A test looks into it.
-                    | if cfg!(test) { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
+                    | if cfg!(test) { horizon_gpu::TextureUsages::COPY_SRC } else { horizon_gpu::TextureUsages::empty() },
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
@@ -288,7 +288,7 @@ impl ViewState {
             sum,
             probes: gi.lent(ctx.view_index).map(|(_, all)| bind(gpu, "probes in the fog", &tools.layouts[LIGHT][1], &all)),
             lamps: bind(gpu, "lamps in the fog", &tools.layouts[LIGHT][2], &lamps),
-            shadows: gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            shadows: gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("shadows in the fog"),
                 layout: &tools.layouts[LIGHT][3],
                 entries: &sample_entries(scene),
@@ -323,12 +323,12 @@ impl Fog {
     }
 
     /// The pipelines, ahead of the first frame, if it has fog or `always`.
-    pub fn make(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler, world: &RenderWorld3D, first: First) {
+    pub fn make(&mut self, gpu: &Gpu, sampler: &horizon_gpu::Sampler, world: &RenderWorld3D, first: First) {
         self.tools.prepare(first.needs_or_may(places::needed(world)), || Tools::new(gpu, sampler));
     }
 
     /// For a later scene, see [`Late::ahead`].
-    pub fn ahead(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler) {
+    pub fn ahead(&mut self, gpu: &Gpu, sampler: &horizon_gpu::Sampler) {
         let sampler = sampler.clone();
         self.tools.ahead(gpu, move |gpu| Tools::new(gpu, &sampler));
     }

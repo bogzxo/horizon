@@ -11,7 +11,7 @@
 use super::support::*;
 use horizon::glam::{Affine2, Vec2};
 use horizon::graphics::{
-    BlendMode, Canvas, Color, GraphicsDevice, Rect, Renderer2D, wgpu, wgpu::TextureFormat,
+    BlendMode, Canvas, Color, GraphicsDevice, Rect, Renderer2D, horizon_gpu::TextureFormat,
 };
 use horizon::particles::{
     GpuParticleSimulator, ParticleBatchItem, ParticleRenderer2D, ParticleState, ParticleStyle,
@@ -20,19 +20,19 @@ use std::sync::Arc;
 
 const FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 
-fn target(gpu: &GraphicsDevice, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+fn target(gpu: &GraphicsDevice, w: u32, h: u32) -> (horizon_gpu::Texture, horizon_gpu::TextureView) {
+    let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
         label: Some("adapter_paths srgb target"),
-        size: wgpu::Extent3d {
+        size: horizon_gpu::Extent3d {
             width: w,
             height: h,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: horizon_gpu::TextureDimension::D2,
         format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: horizon_gpu::TextureUsages::RENDER_ATTACHMENT | horizon_gpu::TextureUsages::COPY_SRC,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
@@ -41,21 +41,21 @@ fn target(gpu: &GraphicsDevice, w: u32, h: u32) -> (wgpu::Texture, wgpu::Texture
 }
 
 /// The stored bytes (sRGB encoded), rows in top-left order.
-fn read_stored(gpu: &GraphicsDevice, texture: &wgpu::Texture) -> Vec<u8> {
+fn read_stored(gpu: &GraphicsDevice, texture: &horizon_gpu::Texture) -> Vec<u8> {
     let (w, h) = (texture.width(), texture.height());
-    let aligned = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    let aligned = (w * 4).next_multiple_of(horizon_gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let staging = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
         label: Some("adapter_paths srgb readback"),
         size: u64::from(aligned) * u64::from(h),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: horizon_gpu::BufferUsages::COPY_DST | horizon_gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = gpu.encoder("adapter_paths srgb readback");
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
+        horizon_gpu::TexelCopyBufferInfo {
             buffer: &staging,
-            layout: wgpu::TexelCopyBufferLayout {
+            layout: horizon_gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(aligned),
                 rows_per_image: None,
@@ -67,11 +67,11 @@ fn read_stored(gpu: &GraphicsDevice, texture: &wgpu::Texture) -> Vec<u8> {
     let (tx, rx) = std::sync::mpsc::channel();
     staging
         .slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
+        .map_async(horizon_gpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
     gpu.device
-        .poll(wgpu::PollType::Wait {
+        .poll(horizon_gpu::PollType::Wait {
             submission_index: submission,
             timeout: Some(std::time::Duration::from_secs(15)),
         })

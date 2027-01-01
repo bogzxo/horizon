@@ -124,8 +124,8 @@ impl Stage {
         &mut self,
         rig: &Rig,
         steps: &[Step],
-        mut around: impl FnMut(usize, &mut wgpu::CommandEncoder),
-    ) -> wgpu::CommandEncoder {
+        mut around: impl FnMut(usize, &mut horizon_gpu::CommandEncoder),
+    ) -> horizon_gpu::CommandEncoder {
         self.take_switches(rig);
         self.frame += 1;
         let gpu = &rig.gpu;
@@ -146,7 +146,7 @@ impl Stage {
             previous_jitter: self.jitter[1],
             ..Default::default()
         };
-        let write = |buffer: &wgpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
+        let write = |buffer: &horizon_gpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
         write(&self.scene.instances, bytemuck::cast_slice(&world.instances));
         write(&self.scene.instance_materials, bytemuck::cast_slice(&world.instance_materials));
         let kernels = self.passes.material.ready_kernels(gpu, &world.materials);
@@ -198,7 +198,7 @@ impl Stage {
         for _ in 0..200 {
             let encoder = self.record(rig, FRAME, |_, _| ());
             rig.device.submit(encoder);
-            rig.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            rig.gpu.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
             quiet = if self.passes.stream.stats().pages_missing == 0 { quiet + 1 } else { 0 };
             if self.frame > 8 && quiet > 4 {
                 return;
@@ -217,7 +217,7 @@ impl Stage {
             }
             let encoder = self.record(rig, FRAME, |_, _| ());
             rig.device.submit(encoder);
-            rig.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            rig.gpu.device.poll(horizon_gpu::PollType::wait_indefinitely()).unwrap();
         }
         panic!("the shadows of a still scene never come to rest");
     }
@@ -225,10 +225,10 @@ impl Stage {
     /// The HDR image of a whole frame, and what lighting has made it from.
     pub fn shoot(&mut self, rig: &Rig) -> Shot {
         let encoder = self.record(rig, FRAME, |_, _| ());
-        let (t, all) = (&self.targets, wgpu::TextureAspect::All);
+        let (t, all) = (&self.targets, horizon_gpu::TextureAspect::All);
         let textures = [
             (&t.hdr.texture, all, 2),
-            (&t.depth.texture, wgpu::TextureAspect::DepthOnly, 1),
+            (&t.depth.texture, horizon_gpu::TextureAspect::DepthOnly, 1),
             (&t.gb_color.texture, all, 1),
             (&t.gb_normal.texture, all, 1),
         ];
@@ -251,7 +251,7 @@ impl Stage {
         found
     }
 
-    pub fn buffer<T: bytemuck::Pod>(&self, rig: &Rig, buffer: &wgpu::Buffer) -> Vec<T> {
+    pub fn buffer<T: bytemuck::Pod>(&self, rig: &Rig, buffer: &horizon_gpu::Buffer) -> Vec<T> {
         let bytes = pollster::block_on(rig.device.read_buffer(buffer, 0, buffer.size())).unwrap();
         bytemuck::pod_collect_to_vec(&bytes)
     }
@@ -279,9 +279,9 @@ pub fn halves(words: &[u32]) -> Vec<Vec3> {
     texels.map(|[a, b]| Vec3::new(half(a & 0xffff), half(a >> 16), half(b & 0xffff))).collect()
 }
 /// The first level of a view's texture.
-pub fn texels(rig: &Rig, view: &wgpu::TextureView) -> Vec<Vec3> {
+pub fn texels(rig: &Rig, view: &horizon_gpu::TextureView) -> Vec<Vec3> {
     let encoder = rig.device.encoder("read back");
-    halves(&rig.read(encoder, &[(view.texture(), wgpu::TextureAspect::All, 2)])[0])
+    halves(&rig.read(encoder, &[(view.texture(), horizon_gpu::TextureAspect::All, 2)])[0])
 }
 
 pub fn looking(position: Vec3, at: Vec3) -> Camera {
@@ -306,15 +306,15 @@ pub fn probe(
     source: &str,
     inputs: &[f32],
     out: usize,
-    more: &[wgpu::BindGroupEntry<'_>],
+    more: &[horizon_gpu::BindGroupEntry<'_>],
     groups: u32,
 ) -> Vec<f32> {
     let device = &rig.gpu.device;
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let module = device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
         label: Some("probe"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: horizon_gpu::ShaderSource::Wgsl(source.into()),
     });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let pipeline = device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
         label: Some("probe"),
         layout: None,
         module: &module,
@@ -325,11 +325,11 @@ pub fn probe(
     let given = storage_buffer(&rig.gpu, "in", size_of_val(inputs) as u64);
     rig.gpu.queue.write_buffer(&given, 0, bytemuck::cast_slice(inputs));
     let found = storage_buffer(&rig.gpu, "out", out as u64 * 4);
-    let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+    let entry = |binding, resource| horizon_gpu::BindGroupEntry { binding, resource };
     let mut entries = vec![entry(0, given.as_entire_binding()), entry(1, found.as_entire_binding())];
     entries.extend_from_slice(more);
     let layout = pipeline.get_bind_group_layout(0);
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &entries });
+    let group = device.create_bind_group(&horizon_gpu::BindGroupDescriptor { label: None, layout: &layout, entries: &entries });
     let mut encoder = rig.device.encoder("probe");
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -449,7 +449,7 @@ fn light_masks_never_miss_a_light() {
                  }",
             ]);
             let given: Vec<f32> = points.iter().flat_map(|p| p.extend(0.0).to_array()).collect();
-            let froxel = wgpu::BindGroupEntry { binding: 2, resource: stage.scene.froxel_view.as_entire_binding() };
+            let froxel = horizon_gpu::BindGroupEntry { binding: 2, resource: stage.scene.froxel_view.as_entire_binding() };
             let froxels = probe(&rig, &source, &given, POINTS, &[froxel], POINTS as u32 / 64);
 
             let project = crate::view::view_projection(&camera, aspect, Vec2::ZERO).as_dmat4();
@@ -601,7 +601,7 @@ pub mod reference {
 }
 
 /// The table that a frame left in `Light`.
-fn table_of(rig: &Rig, stage: &mut Stage) -> wgpu::TextureView {
+fn table_of(rig: &Rig, stage: &mut Stage) -> horizon_gpu::TextureView {
     let encoder = stage.record(rig, &[Step::LightMasks], |_, _| ());
     rig.device.submit(encoder);
     stage.passes.light.table.clone()
@@ -771,8 +771,8 @@ fn white_furnace_loses_under_2_percent() {
         ]);
         let sampler = linear_sampler(&rig.gpu);
         let more = [
-            wgpu::BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&table) },
-            wgpu::BindGroupEntry { binding: 3, resource: BindingResource::Sampler(&sampler) },
+            horizon_gpu::BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&table) },
+            horizon_gpu::BindGroupEntry { binding: 3, resource: BindingResource::Sampler(&sampler) },
         ];
         let found = probe(&rig, &source, &given, cases.len() * 4, &more, cases.len() as u32);
         let mut wrong = vec![];
@@ -1900,11 +1900,11 @@ pub fn time(rig: &Rig, stage: &mut Stage, moving: bool) -> Vec<f64> {
     const RUNS: usize = 60;
     let device = &rig.gpu.device;
     let count = FRAME.len() as u32 + 1;
-    let room = (u64::from(count) * 8).next_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT);
+    let room = (u64::from(count) * 8).next_multiple_of(horizon_gpu::QUERY_RESOLVE_BUFFER_ALIGNMENT);
     let queries =
-        device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: count * RUNS as u32 });
-    let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
-    let answer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: room * RUNS as u64, usage, mapped_at_creation: false });
+        device.create_query_set(&horizon_gpu::QuerySetDescriptor { label: None, ty: horizon_gpu::QueryType::Timestamp, count: count * RUNS as u32 });
+    let usage = horizon_gpu::BufferUsages::QUERY_RESOLVE | horizon_gpu::BufferUsages::COPY_SRC;
+    let answer = device.create_buffer(&horizon_gpu::BufferDescriptor { label: None, size: room * RUNS as u64, usage, mapped_at_creation: false });
     for run in 0..WARM + RUNS {
         if moving {
             stage.world.environment.sun_direction = sun_from(30.0 + run as f32 * 0.01, 60.0);
@@ -1913,9 +1913,9 @@ pub fn time(rig: &Rig, stage: &mut Stage, moving: bool) -> Vec<f64> {
         // A compute pass with nothing in it writes the time at which the work before it is done.
         let mut encoder = stage.record(rig, FRAME, |number, encoder| {
             let Some(run) = timed else { return };
-            encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            encoder.begin_compute_pass(&horizon_gpu::ComputePassDescriptor {
                 label: None,
-                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                timestamp_writes: Some(horizon_gpu::ComputePassTimestampWrites {
                     query_set: &queries,
                     beginning_of_pass_write_index: Some(run * count + number as u32),
                     end_of_pass_write_index: None,
@@ -1926,7 +1926,7 @@ pub fn time(rig: &Rig, stage: &mut Stage, moving: bool) -> Vec<f64> {
             encoder.resolve_query_set(&queries, run * count..(run + 1) * count, &answer, u64::from(run) * room);
         }
         rig.device.submit(encoder);
-        device.poll(wgpu::PollType::Poll).unwrap();
+        device.poll(horizon_gpu::PollType::Poll).unwrap();
     }
     let ticks: Vec<u64> = stage.buffer(rig, &answer);
     crate::raster::hardware::rig::assert_measured(&ticks);

@@ -1,6 +1,6 @@
 //! Where the readers of the ground's memory find it.
 
-use wgpu::{BufferUsages, TextureUsages};
+use horizon_gpu::{BufferUsages, TextureUsages};
 
 use super::{FORMAT, GpuTracks};
 use crate::glass::{make_texture, part};
@@ -10,14 +10,14 @@ use crate::resources::Gpu;
 /// say that there is nothing.
 pub struct TracksMap {
     generation: u64,
-    pub cells: wgpu::TextureView,
+    pub cells: horizon_gpu::TextureView,
     /// One [`GpuTracks`].
-    pub uniform: wgpu::Buffer,
+    pub uniform: horizon_gpu::Buffer,
 }
 
-pub(super) fn uniform(gpu: &Gpu) -> wgpu::Buffer {
+pub(super) fn uniform(gpu: &Gpu) -> horizon_gpu::Buffer {
     // A new buffer is all zeros.
-    gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
         label: Some("where the tracks are"),
         size: size_of::<GpuTracks>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
@@ -36,7 +36,7 @@ impl TracksMap {
         self.generation
     }
 
-    pub(super) fn hold(&mut self, cells: &wgpu::Texture, uniform: &wgpu::Buffer) {
+    pub(super) fn hold(&mut self, cells: &horizon_gpu::Texture, uniform: &horizon_gpu::Buffer) {
         if self.uniform != *uniform {
             *self = Self { generation: self.generation + 1, cells: part(cells, 0, 0), uniform: uniform.clone() };
         }

@@ -21,7 +21,7 @@ const READY: u8 = 3;
 const FAILED: u8 = 4;
 
 struct Copy {
-    buffer: wgpu::Buffer,
+    buffer: horizon_gpu::Buffer,
     state: Arc<AtomicU8>,
     view: usize,
     /// How many stamps it holds.
@@ -54,10 +54,10 @@ impl ReadBack {
             // With every copy under way this frame has none. The next one asks for the same pages again.
             (self.copies.len() < DEPTH * ctx.world.views.len()).then(|| {
                 self.copies.push(Copy {
-                    buffer: ctx.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    buffer: ctx.gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                         label: Some("stream read-back"),
                         size: COUNTER_BYTES + REQUEST_BYTES + u64::from(page_capacity) * 4,
-                        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                        usage: horizon_gpu::BufferUsages::MAP_READ | horizon_gpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     }),
                     state: Arc::new(AtomicU8::new(FREE)),
@@ -88,13 +88,13 @@ impl ReadBack {
             if copy.state.load(Ordering::Acquire) == RECORDED {
                 copy.state.store(MAPPING, Ordering::Release);
                 let state = copy.state.clone();
-                copy.buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+                copy.buffer.map_async(horizon_gpu::MapMode::Read, .., move |result| {
                     state.store(if result.is_ok() { READY } else { FAILED }, Ordering::Release);
                 });
             }
         }
         // Lets the callbacks run. An error is a lost device, which the owner of the device sees as well.
-        let _ = horizon_graphics::poll(&gpu.device, wgpu::PollType::Poll);
+        let _ = horizon_graphics::poll(&gpu.device, horizon_gpu::PollType::Poll);
         for copy in &self.copies {
             match copy.state.load(Ordering::Acquire) {
                 READY => {

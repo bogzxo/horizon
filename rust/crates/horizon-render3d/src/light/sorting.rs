@@ -1,7 +1,7 @@
 //! Sorts the tiles of a view by what they have to ask of the shadow maps, with [`SORT_TILES`](crate::trial::SORT_TILES). Each kind of
 //! tile then has a shader that knows of nothing else. How the lists lie in their buffer is in tile_work.wgsl.
 
-use wgpu::BindingResource;
+use horizon_gpu::BindingResource;
 
 use super::turns::Turns;
 use super::{SORT, SORTED, compute};
@@ -23,48 +23,48 @@ struct Lists {
     turns: bool,
     /// Whether nothing is in them. New ones have no arguments either.
     empty: bool,
-    work: wgpu::Buffer,
+    work: horizon_gpu::Buffer,
     /// By what [`Turns::begin`] says.
-    sort: [wgpu::BindGroup; 2],
-    bits: [wgpu::BindGroup; 2],
+    sort: [horizon_gpu::BindGroup; 2],
+    bits: [horizon_gpu::BindGroup; 2],
 }
 
 pub(super) struct Sorting {
     /// By what they leave out.
-    sorters: Vec<(u32, wgpu::ComputePipeline)>,
+    sorters: Vec<(u32, horizon_gpu::ComputePipeline)>,
     /// By what they leave out, the number of the kind and whether they know of plants.
-    workers: Vec<([u32; 3], wgpu::ComputePipeline)>,
+    workers: Vec<([u32; 3], horizon_gpu::ComputePipeline)>,
     /// [`HEAD`].
-    head: wgpu::Buffer,
-    nearest: wgpu::Sampler,
+    head: horizon_gpu::Buffer,
+    nearest: horizon_gpu::Sampler,
     turns: Turns,
     views: Vec<Option<Lists>>,
 }
 
 /// The groups that both passes share with all views.
 pub(super) struct Shared<'a> {
-    pub sort_lights: &'a wgpu::BindGroup,
-    pub lights: &'a wgpu::BindGroup,
-    pub shadows: &'a wgpu::BindGroup,
+    pub sort_lights: &'a horizon_gpu::BindGroup,
+    pub lights: &'a horizon_gpu::BindGroup,
+    pub shadows: &'a horizon_gpu::BindGroup,
 }
 
 impl Sorting {
     pub fn new(gpu: &Gpu) -> Self {
-        let head = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let head = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("tiles to work on, empty"),
             size: size_of_val(&HEAD) as u64,
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::COPY_SRC | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         gpu.queue.write_buffer(&head, 0, bytemuck::bytes_of(&HEAD));
-        let nearest = gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() });
+        let nearest = gpu.device.create_sampler(&horizon_gpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() });
         Self { sorters: vec![], workers: vec![], head, nearest, turns: Turns::new(gpu), views: vec![] }
     }
 
     /// Empties the lists of the view before its tiles are sorted. The first call in a frame does it, beside other copies, because one
     /// between two dispatches ends the pass that they could share. `lamps` is where the lamps of each tile go, for lighting.wgsl, and
     /// `places` are [`filter_places`](super::filter_places).
-    pub fn begin(&mut self, ctx: &mut FrameContext<'_>, layouts: &[Vec<wgpu::BindGroupLayout>], lamps: &wgpu::Buffer, places: &wgpu::Buffer) {
+    pub fn begin(&mut self, ctx: &mut FrameContext<'_>, layouts: &[Vec<horizon_gpu::BindGroupLayout>], lamps: &horizon_gpu::Buffer, places: &horizon_gpu::Buffer) {
         if !crate::trial::SORT_TILES.on() {
             return;
         }
@@ -83,16 +83,16 @@ impl Sorting {
         }
     }
 
-    fn lists(&self, ctx: &FrameContext<'_>, layouts: &[Vec<wgpu::BindGroupLayout>], [lamps, places]: [&wgpu::Buffer; 2], words: u32, turns: bool) -> Lists {
+    fn lists(&self, ctx: &FrameContext<'_>, layouts: &[Vec<horizon_gpu::BindGroupLayout>], [lamps, places]: [&horizon_gpu::Buffer; 2], words: u32, turns: bool) -> Lists {
         use BindingResource::{Sampler, TextureView};
         let (gpu, targets, scene) = (ctx.gpu, &*ctx.targets, &*ctx.scene);
         let tiles = u64::from(targets.size[0].div_ceil(8)) * u64::from(targets.size[1].div_ceil(8));
         // A place in each of the lists, the record and the word for the map.
         let each = (HEAD.len() as u64 + u64::from(words) + 6) * 4;
-        let work = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let work = gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("tiles to work on"),
             size: size_of_val(&HEAD) as u64 + tiles * each,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            usage: horizon_gpu::BufferUsages::STORAGE | horizon_gpu::BufferUsages::INDIRECT | horizon_gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let both = [
@@ -122,7 +122,7 @@ impl Sorting {
     }
 
     /// Makes what runs for the first time, all at once: what sorts, and what works through the tiles of `kinds`.
-    fn make(&mut self, gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>], left: u32, kinds: &[[u32; 3]]) {
+    fn make(&mut self, gpu: &Gpu, layouts: &[Vec<horizon_gpu::BindGroupLayout>], left: u32, kinds: &[[u32; 3]]) {
         let new = self.sorters.iter().all(|(made, _)| *made != left);
         let missing: Vec<_> = kinds.iter().filter(|kind| self.workers.iter().all(|(made, _)| made != *kind)).copied().collect();
         if !new && missing.is_empty() {
@@ -143,7 +143,7 @@ impl Sorting {
     /// Finds the lamps of each tile and the bits of each pixel, in one pass. `left` is what is left out. Only the kinds of tiles run
     /// that there can be: with nothing to ask for, with `sun`, with `lamps`, with both, and the same four once more with
     /// bits of the frame before. `slots` is how often lamps had got other slots.
-    pub fn record(&mut self, ctx: &mut FrameContext<'_>, layouts: &[Vec<wgpu::BindGroupLayout>], shared: &Shared<'_>, left: u32, [sun, lamps]: [bool; 2], slots: u32) {
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>, layouts: &[Vec<horizon_gpu::BindGroupLayout>], shared: &Shared<'_>, left: u32, [sun, lamps]: [bool; 2], slots: u32) {
         let plants = u32::from(ctx.scene.finds_plants);
         let past = lamps && self.views.get(ctx.view_index).is_some_and(|lists| lists.as_ref().is_some_and(|lists| lists.turns));
         let there = [true, sun, lamps, sun && lamps, past, sun && past, past, sun && past];

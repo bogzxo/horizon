@@ -11,7 +11,7 @@ mod tests;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec2, Vec2, Vec3};
-use wgpu::{BindingResource, ShaderStages, TextureFormat, TextureUsages};
+use horizon_gpu::{BindingResource, ShaderStages, TextureFormat, TextureUsages};
 
 pub use self::map::TracksMap;
 use crate::api::RenderWorld3D;
@@ -222,25 +222,25 @@ pub const PASSES: &[PassDesc] = &[PassDesc {
         uniform::<GpuNow>(0, C),
         uniform::<GpuTracks>(1, C),
         texture_load(2, C),
-        storage_texture(3, C, wgpu::StorageTextureAccess::WriteOnly, FORMAT),
+        storage_texture(3, C, horizon_gpu::StorageTextureAccess::WriteOnly, FORMAT),
     ]],
 }];
 
 struct Kit {
-    pipeline: wgpu::ComputePipeline,
-    group: wgpu::BindGroup,
+    pipeline: horizon_gpu::ComputePipeline,
+    group: horizon_gpu::BindGroup,
     now: Input,
     /// `Tracks` for this pass and for all who read the last step.
-    tracks: wgpu::Buffer,
+    tracks: horizon_gpu::Buffer,
     /// The cells as the last step left them, and the place where a step writes them.
-    cells: [wgpu::Texture; 2],
+    cells: [horizon_gpu::Texture; 2],
 }
 
 impl Kit {
     fn new(gpu: &Gpu) -> Self {
         let pass = &PASSES[0];
         let layouts = pass.bind_group_layouts(&gpu.device);
-        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label: Some(pass.entry),
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
             module: &our_module(&gpu.device, pass.module()),

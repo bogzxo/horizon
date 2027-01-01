@@ -67,21 +67,21 @@ pub struct GpuParts {
 
 #[derive(Clone)]
 pub struct Stage {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
+    layout: horizon_gpu::BindGroupLayout,
+    pipeline: horizon_gpu::RenderPipeline,
 }
 
 impl Stage {
-    fn new(gpu: &Gpu, pass: &PassDesc, blend: Option<wgpu::BlendState>) -> Self {
+    fn new(gpu: &Gpu, pass: &PassDesc, blend: Option<horizon_gpu::BlendState>) -> Self {
         let layouts = pass.bind_group_layouts(&gpu.device);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
             label: Some(pass.also[0]),
-            source: wgpu::ShaderSource::Wgsl(pass.source().into()),
+            source: horizon_gpu::ShaderSource::Wgsl(pass.source().into()),
         });
-        let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some(pass.also[0]),
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: &module,
                 entry_point: Some(pass.entry),
                 compilation_options: Default::default(),
@@ -90,11 +90,11 @@ impl Stage {
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: &module,
                 entry_point: Some(pass.also[0]),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(horizon_gpu::ColorTargetState { format: HDR_FORMAT, blend, write_mask: horizon_gpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
@@ -102,20 +102,20 @@ impl Stage {
         Self { layout: layouts.into_iter().next().expect("the pass has a group"), pipeline }
     }
 
-    fn draw(&self, encoder: &mut wgpu::CommandEncoder, group: &wgpu::BindGroup, to: &Target, step: f64) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    fn draw(&self, encoder: &mut horizon_gpu::CommandEncoder, group: &horizon_gpu::BindGroup, to: &Target, step: f64) {
+        let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
             label: Some("the light of the probes on show"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                 view: &to.view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: horizon_gpu::Operations { load: horizon_gpu::LoadOp::Load, store: horizon_gpu::StoreOp::Store },
             })],
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, group, &[]);
-        pass.set_blend_constant(wgpu::Color { r: step, g: step, b: step, a: step });
+        pass.set_blend_constant(horizon_gpu::Color { r: step, g: step, b: step, a: step });
         pass.draw(0..3, 0..1);
     }
 }
@@ -123,13 +123,13 @@ impl Stage {
 pub struct Easing {
     add: Stage,
     /// What each part counts for.
-    factors: wgpu::Buffer,
+    factors: horizon_gpu::Buffer,
     /// The parts, with the generation of the field.
-    parts: Option<(u64, wgpu::BindGroup)>,
+    parts: Option<(u64, horizon_gpu::BindGroup)>,
     /// Made when light eases for the first time.
     ease: Option<Stage>,
     /// The sum and the light in between.
-    groups: Option<(u64, [wgpu::BindGroup; 2])>,
+    groups: Option<(u64, [horizon_gpu::BindGroup; 2])>,
 }
 
 /// The one that adds the parts up.
@@ -144,7 +144,7 @@ impl Easing {
     }
 
     /// Adds the parts up. The queue has the factors before this submission, and the next frame has the next ones.
-    fn add(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, field: &Field, factors: &Factors) {
+    fn add(&mut self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder, field: &Field, factors: &Factors) {
         let mut now = GpuParts { layers: field.held.layers(), ..GpuParts::zeroed() };
         for part in field.held.all() {
             let [r, g, b] = factors.0[part];
@@ -152,23 +152,23 @@ impl Easing {
         }
         gpu.queue.write_buffer(&self.factors, 0, bytemuck::bytes_of(&now));
         if self.parts.as_ref().is_none_or(|(made_for, _)| *made_for != field.generation) {
-            let entries = [(1, wgpu::BindingResource::TextureView(&field.light.view)), (2, self.factors.as_entire_binding())];
+            let entries = [(1, horizon_gpu::BindingResource::TextureView(&field.light.view)), (2, self.factors.as_entire_binding())];
             self.parts = Some((field.generation, bind(gpu, "parts of the light", &self.add.layout, &entries)));
         }
         let Some((_, group)) = &self.parts else { return };
         self.add.draw(encoder, group, field.eased.as_ref().map_or(&field.shown, |[sum, _]| sum), 1.0);
     }
 
-    fn ease(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, field: &Field, step: f64) {
+    fn ease(&mut self, gpu: &Gpu, encoder: &mut horizon_gpu::CommandEncoder, field: &Field, step: f64) {
         let Some([sum, between]) = &field.eased else { return };
-        let mix = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Constant,
-            dst_factor: wgpu::BlendFactor::OneMinusConstant,
-            operation: wgpu::BlendOperation::Add,
+        let mix = horizon_gpu::BlendComponent {
+            src_factor: horizon_gpu::BlendFactor::Constant,
+            dst_factor: horizon_gpu::BlendFactor::OneMinusConstant,
+            operation: horizon_gpu::BlendOperation::Add,
         };
-        let stage = self.ease.get_or_insert_with(|| Stage::new(gpu, &PASSES[EASE], Some(wgpu::BlendState { color: mix, alpha: mix })));
+        let stage = self.ease.get_or_insert_with(|| Stage::new(gpu, &PASSES[EASE], Some(horizon_gpu::BlendState { color: mix, alpha: mix })));
         if self.groups.as_ref().is_none_or(|(made_for, _)| *made_for != field.generation) {
-            let group = |from: &Target| bind(gpu, "ease", &stage.layout, &[(0, wgpu::BindingResource::TextureView(&from.view))]);
+            let group = |from: &Target| bind(gpu, "ease", &stage.layout, &[(0, horizon_gpu::BindingResource::TextureView(&from.view))]);
             self.groups = Some((field.generation, [group(sum), group(between)]));
         }
         let Some((_, groups)) = &self.groups else { return };
@@ -192,7 +192,7 @@ pub fn ease(gi: &mut Gi, gpu: &Gpu, factors: Factors) {
     let Some(step) = field.behind.step() else { return };
     if eases && field.eased.is_none() {
         let size = [field.shown.texture.width(), field.shown.texture.height()];
-        let target = |label| Target::new(gpu, label, size, 1, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let target = |label| Target::new(gpu, label, size, 1, HDR_FORMAT, horizon_gpu::TextureUsages::RENDER_ATTACHMENT);
         field.eased = Some(["sum of the light of the probes", "light of the probes on its way"].map(target));
     }
     field.added = Some(factors);

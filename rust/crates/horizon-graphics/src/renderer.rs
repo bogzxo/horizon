@@ -25,7 +25,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock, Weak},
 };
-use wgpu::{
+use horizon_gpu::{
     BindingResource, BindingType, BufferUsages, ShaderStages, TextureFormat, TextureUsages,
 };
 
@@ -48,8 +48,8 @@ const SHRINK_RATIO: u64 = 16;
 /// identity unique without keeping a scene's pixels alive after it is unloaded.
 pub(crate) struct ResidentImage {
     owner: Weak<ImageData>,
-    pub texture: wgpu::Texture,
-    pub view: wgpu::TextureView,
+    pub texture: horizon_gpu::Texture,
+    pub view: horizon_gpu::TextureView,
     revision: u64,
 }
 impl ResidentImage {
@@ -58,15 +58,15 @@ impl ResidentImage {
     }
     pub fn new(gpu: &GraphicsDevice, image: &Image) -> Result<Self, GraphicsError> {
         gpu.check_size(image.width(), image.height())?;
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
             label: Some("Horizon image"),
-            size: wgpu::Extent3d {
+            size: horizon_gpu::Extent3d {
                 width: image.width(),
                 height: image.height(),
                 depth_or_array_layers: 1,
             },
             format: TextureFormat::Rgba8Unorm,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: horizon_gpu::TextureDimension::D2,
             sample_count: 1,
             mip_level_count: 1,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
@@ -92,18 +92,18 @@ impl ResidentImage {
         };
         let row = width as usize * 4;
         let mut target = self.texture.as_image_copy();
-        target.origin = wgpu::Origin3d { x: x0, y: y0, z: 0 };
+        target.origin = horizon_gpu::Origin3d { x: x0, y: y0, z: 0 };
         // The data starts at the first dirty texel and keeps the image's row stride, so no row
         // is copied or padded on this side. A queue write has no row alignment to meet.
         gpu.queue.write_texture(
             target,
             &p.rgba[(y0 as usize * width as usize + x0 as usize) * 4..],
-            wgpu::TexelCopyBufferLayout {
+            horizon_gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(row as u32),
                 rows_per_image: None,
             },
-            wgpu::Extent3d {
+            horizon_gpu::Extent3d {
                 width: x1 - x0,
                 height: y1 - y0,
                 depth_or_array_layers: 1,
@@ -114,8 +114,8 @@ impl ResidentImage {
     }
 }
 
-pub(crate) fn uniform(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+pub(crate) fn uniform(device: &horizon_gpu::Device, label: &str, size: u64) -> horizon_gpu::Buffer {
+    device.create_buffer(&horizon_gpu::BufferDescriptor {
         label: Some(label),
         size,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
@@ -127,8 +127,8 @@ pub(crate) fn layout_entry(
     binding: u32,
     visibility: ShaderStages,
     ty: BindingType,
-) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+) -> horizon_gpu::BindGroupLayoutEntry {
+    horizon_gpu::BindGroupLayoutEntry {
         binding,
         visibility,
         ty,
@@ -138,15 +138,15 @@ pub(crate) fn layout_entry(
 
 pub(crate) fn shader_texture() -> BindingType {
     BindingType::Texture {
-        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-        view_dimension: wgpu::TextureViewDimension::D2,
+        sample_type: horizon_gpu::TextureSampleType::Float { filterable: true },
+        view_dimension: horizon_gpu::TextureViewDimension::D2,
         multisampled: false,
     }
 }
 
 pub(crate) fn shader_uniform() -> BindingType {
     BindingType::Buffer {
-        ty: wgpu::BufferBindingType::Uniform,
+        ty: horizon_gpu::BufferBindingType::Uniform,
         has_dynamic_offset: false,
         min_binding_size: None,
     }
@@ -154,7 +154,7 @@ pub(crate) fn shader_uniform() -> BindingType {
 
 pub(crate) fn stream(
     gpu: &GraphicsDevice,
-    slot: &mut Option<wgpu::Buffer>,
+    slot: &mut Option<horizon_gpu::Buffer>,
     bytes: &[u8],
 ) -> Result<(), GraphicsError> {
     if bytes.is_empty() {
@@ -170,10 +170,10 @@ pub(crate) fn stream(
         // Both are multiples of the copy alignment, so the write below is always valid.
         let size = len
             .next_power_of_two()
-            .min(max & !(wgpu::COPY_BUFFER_ALIGNMENT - 1));
-        *slot = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            .min(max & !(horizon_gpu::COPY_BUFFER_ALIGNMENT - 1));
+        *slot = Some(gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
             label: Some("Horizon instance stream"),
-            size: size.max(len.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)),
+            size: size.max(len.next_multiple_of(horizon_gpu::COPY_BUFFER_ALIGNMENT)),
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         }));
@@ -186,9 +186,9 @@ pub(crate) fn stream(
 
 /// What a pass clears to. Blended pixels are stored premultiplied by their alpha, so a clear
 /// is too, after the conversion to the linear light an sRGB view stores.
-pub(crate) fn clear_op(color: Option<Color>, format: TextureFormat) -> wgpu::LoadOp<wgpu::Color> {
+pub(crate) fn clear_op(color: Option<Color>, format: TextureFormat) -> horizon_gpu::LoadOp<horizon_gpu::Color> {
     match color {
-        None => wgpu::LoadOp::Load,
+        None => horizon_gpu::LoadOp::Load,
         Some(c) => {
             let c = if format.has_srgb_suffix() {
                 c.linear()
@@ -196,7 +196,7 @@ pub(crate) fn clear_op(color: Option<Color>, format: TextureFormat) -> wgpu::Loa
                 c
             }
             .premultiplied();
-            wgpu::LoadOp::Clear(wgpu::Color {
+            horizon_gpu::LoadOp::Clear(horizon_gpu::Color {
                 r: c.r as f64,
                 g: c.g as f64,
                 b: c.b as f64,
@@ -208,54 +208,54 @@ pub(crate) fn clear_op(color: Option<Color>, format: TextureFormat) -> wgpu::Loa
 
 struct BoundImage {
     asset: ResidentImage,
-    group: wgpu::BindGroup,
+    group: horizon_gpu::BindGroup,
     /// The draw that last needed the image.
     last_used: u64,
 }
 
-fn blend_state(mode: BlendMode) -> Option<wgpu::BlendState> {
+fn blend_state(mode: BlendMode) -> Option<horizon_gpu::BlendState> {
     match mode {
-        BlendMode::Alpha => Some(wgpu::BlendState::ALPHA_BLENDING),
-        BlendMode::Premultiplied => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        BlendMode::Alpha => Some(horizon_gpu::BlendState::ALPHA_BLENDING),
+        BlendMode::Premultiplied => Some(horizon_gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         BlendMode::Replace => None,
-        BlendMode::Multiply => Some(wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Dst,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
+        BlendMode::Multiply => Some(horizon_gpu::BlendState {
+            color: horizon_gpu::BlendComponent {
+                src_factor: horizon_gpu::BlendFactor::Dst,
+                dst_factor: horizon_gpu::BlendFactor::OneMinusSrcAlpha,
+                operation: horizon_gpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent::OVER,
+            alpha: horizon_gpu::BlendComponent::OVER,
         }),
-        BlendMode::Additive => Some(wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
+        BlendMode::Additive => Some(horizon_gpu::BlendState {
+            color: horizon_gpu::BlendComponent {
+                src_factor: horizon_gpu::BlendFactor::SrcAlpha,
+                dst_factor: horizon_gpu::BlendFactor::One,
+                operation: horizon_gpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent::OVER,
+            alpha: horizon_gpu::BlendComponent::OVER,
         }),
-        BlendMode::SubpixelErase => Some(wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
+        BlendMode::SubpixelErase => Some(horizon_gpu::BlendState {
+            color: horizon_gpu::BlendComponent {
+                src_factor: horizon_gpu::BlendFactor::Zero,
+                dst_factor: horizon_gpu::BlendFactor::OneMinusSrc,
+                operation: horizon_gpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
+            alpha: horizon_gpu::BlendComponent {
+                src_factor: horizon_gpu::BlendFactor::Zero,
+                dst_factor: horizon_gpu::BlendFactor::One,
+                operation: horizon_gpu::BlendOperation::Add,
             },
         }),
-        BlendMode::SubpixelInk => Some(wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
+        BlendMode::SubpixelInk => Some(horizon_gpu::BlendState {
+            color: horizon_gpu::BlendComponent {
+                src_factor: horizon_gpu::BlendFactor::One,
+                dst_factor: horizon_gpu::BlendFactor::One,
+                operation: horizon_gpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
+            alpha: horizon_gpu::BlendComponent {
+                src_factor: horizon_gpu::BlendFactor::One,
+                dst_factor: horizon_gpu::BlendFactor::OneMinusSrcAlpha,
+                operation: horizon_gpu::BlendOperation::Add,
             },
         }),
     }
@@ -282,23 +282,23 @@ fn sampler_slot(filter: Filter) -> usize {
 // Only fade pipelines bind group 2. Pool the uniforms by scope index across frames.
 const MAX_FADES: usize = 256;
 struct FadeResources {
-    group_layout: wgpu::BindGroupLayout,
-    layout: wgpu::PipelineLayout,
-    pipelines: HashMap<(bool, BlendMode, bool), wgpu::RenderPipeline>,
-    slots: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    group_layout: horizon_gpu::BindGroupLayout,
+    layout: horizon_gpu::PipelineLayout,
+    pipelines: HashMap<(bool, BlendMode, bool), horizon_gpu::RenderPipeline>,
+    slots: Vec<(horizon_gpu::Buffer, horizon_gpu::BindGroup)>,
     scratch: Vec<[f32; 4]>,
 }
 impl FadeResources {
     fn new(
-        device: &wgpu::Device,
-        viewport: &wgpu::BindGroupLayout,
-        textures: &wgpu::BindGroupLayout,
+        device: &horizon_gpu::Device,
+        viewport: &horizon_gpu::BindGroupLayout,
+        textures: &horizon_gpu::BindGroupLayout,
     ) -> Self {
-        let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let group_layout = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some("Horizon fade"),
             entries: &[layout_entry(0, ShaderStages::FRAGMENT, shader_uniform())],
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let layout = device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
             label: Some("Horizon faded canvas"),
             bind_group_layouts: &[Some(viewport), Some(textures), Some(&group_layout)],
             immediate_size: 0,
@@ -333,10 +333,10 @@ impl FadeResources {
             self.scratch[1][2] = depth as f32;
             if index == self.slots.len() {
                 let buffer = uniform(&gpu.device, "Horizon fade", MAX_FADES as u64 * 32);
-                let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                     label: Some("Horizon fade"),
                     layout: &self.group_layout,
-                    entries: &[wgpu::BindGroupEntry {
+                    entries: &[horizon_gpu::BindGroupEntry {
                         binding: 0,
                         resource: buffer.as_entire_binding(),
                     }],
@@ -358,14 +358,14 @@ type PipelineKey = (TextureFormat, bool, BlendMode);
 /// pipelines made so far. A pipeline is made by the first draw that needs it, so a frame waits only for the
 /// ones it uses, and the renderers of other windows and targets get it as it is.
 pub(crate) struct CanvasShared {
-    shader: wgpu::ShaderModule,
-    viewport: wgpu::BindGroupLayout,
-    textures: wgpu::BindGroupLayout,
-    layout: wgpu::PipelineLayout,
+    shader: horizon_gpu::ShaderModule,
+    viewport: horizon_gpu::BindGroupLayout,
+    textures: horizon_gpu::BindGroupLayout,
+    layout: horizon_gpu::PipelineLayout,
     /// Nearest and linear.
-    samplers: [wgpu::Sampler; 2],
+    samplers: [horizon_gpu::Sampler; 2],
     /// Each has a lock of its own, so that two threads can make two at once.
-    pipelines: Mutex<HashMap<PipelineKey, Arc<OnceLock<wgpu::RenderPipeline>>>>,
+    pipelines: Mutex<HashMap<PipelineKey, Arc<OnceLock<horizon_gpu::RenderPipeline>>>>,
 }
 impl std::fmt::Debug for CanvasShared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -373,9 +373,9 @@ impl std::fmt::Debug for CanvasShared {
     }
 }
 impl CanvasShared {
-    pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("canvas.wgsl"));
-        let viewport = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    pub(crate) fn new(device: &horizon_gpu::Device) -> Self {
+        let shader = device.create_shader_module(horizon_gpu::include_wgsl!("canvas.wgsl"));
+        let viewport = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some("Horizon viewport"),
             entries: &[layout_entry(
                 0,
@@ -383,24 +383,24 @@ impl CanvasShared {
                 shader_uniform(),
             )],
         });
-        let textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let textures = device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
             label: Some("Horizon atlas"),
             entries: &[
                 layout_entry(0, ShaderStages::FRAGMENT, shader_texture()),
                 layout_entry(
                     1,
                     ShaderStages::FRAGMENT,
-                    BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    BindingType::Sampler(horizon_gpu::SamplerBindingType::Filtering),
                 ),
             ],
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let layout = device.create_pipeline_layout(&horizon_gpu::PipelineLayoutDescriptor {
             label: Some("Horizon canvas"),
             bind_group_layouts: &[Some(&viewport), Some(&textures)],
             immediate_size: 0,
         });
-        let sampler = |filter: wgpu::FilterMode, label: &'static str| {
-            device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = |filter: horizon_gpu::FilterMode, label: &'static str| {
+            device.create_sampler(&horizon_gpu::SamplerDescriptor {
                 label: Some(label),
                 mag_filter: filter,
                 min_filter: filter,
@@ -408,8 +408,8 @@ impl CanvasShared {
             })
         };
         let samplers = [
-            sampler(wgpu::FilterMode::Nearest, "Horizon nearest"),
-            sampler(wgpu::FilterMode::Linear, "Horizon linear"),
+            sampler(horizon_gpu::FilterMode::Nearest, "Horizon nearest"),
+            sampler(horizon_gpu::FilterMode::Linear, "Horizon linear"),
         ];
         Self {
             shader,
@@ -423,11 +423,11 @@ impl CanvasShared {
 
     pub(crate) fn pipeline(
         &self,
-        device: &wgpu::Device,
+        device: &horizon_gpu::Device,
         format: TextureFormat,
         mesh: bool,
         mode: BlendMode,
-    ) -> wgpu::RenderPipeline {
+    ) -> horizon_gpu::RenderPipeline {
         let slot = Arc::clone(
             self.pipelines
                 .lock()
@@ -471,41 +471,41 @@ pub struct Renderer2D {
     white: Image,
     images: HashMap<usize, BoundImage>,
     /// By the number of the layer. Kept while the layer stays the same texture.
-    layers: Vec<Option<(wgpu::TextureView, wgpu::BindGroup)>>,
-    textures: wgpu::BindGroupLayout,
+    layers: Vec<Option<(horizon_gpu::TextureView, horizon_gpu::BindGroup)>>,
+    textures: horizon_gpu::BindGroupLayout,
     /// Nearest and linear, shared by every image.
-    samplers: [wgpu::Sampler; 2],
+    samplers: [horizon_gpu::Sampler; 2],
     /// Made, or taken from the device's shared ones, when a canvas first has a batch of the mode.
-    pipelines: [Option<wgpu::RenderPipeline>; MODES.len()],
-    mesh_pipelines: [Option<wgpu::RenderPipeline>; MODES.len()],
-    shader: wgpu::ShaderModule,
-    layout: wgpu::PipelineLayout,
-    masked: HashMap<(bool, BlendMode, i8), wgpu::RenderPipeline>,
-    stencil: Option<([u32; 2], wgpu::TextureView)>,
-    viewport: wgpu::BindGroupLayout,
+    pipelines: [Option<horizon_gpu::RenderPipeline>; MODES.len()],
+    mesh_pipelines: [Option<horizon_gpu::RenderPipeline>; MODES.len()],
+    shader: horizon_gpu::ShaderModule,
+    layout: horizon_gpu::PipelineLayout,
+    masked: HashMap<(bool, BlendMode, i8), horizon_gpu::RenderPipeline>,
+    stencil: Option<([u32; 2], horizon_gpu::TextureView)>,
+    viewport: horizon_gpu::BindGroupLayout,
     fades: Option<Box<FadeResources>>,
-    screen: wgpu::Buffer,
-    screen_group: wgpu::BindGroup,
-    instances: Option<wgpu::Buffer>,
-    mesh_vertices: Option<wgpu::Buffer>,
+    screen: horizon_gpu::Buffer,
+    screen_group: horizon_gpu::BindGroup,
+    instances: Option<horizon_gpu::Buffer>,
+    mesh_vertices: Option<horizon_gpu::Buffer>,
     draws: u64,
 }
 
 impl Renderer2D {
     fn pipeline(
-        device: &wgpu::Device,
+        device: &horizon_gpu::Device,
         format: TextureFormat,
-        layout: &wgpu::PipelineLayout,
-        shader: &wgpu::ShaderModule,
+        layout: &horizon_gpu::PipelineLayout,
+        shader: &horizon_gpu::ShaderModule,
         mode: BlendMode,
         mesh: bool,
         mask: Option<i8>,
         faded: bool,
-    ) -> wgpu::RenderPipeline {
-        let quad_attributes = wgpu::vertex_attr_array![
+    ) -> horizon_gpu::RenderPipeline {
+        let quad_attributes = horizon_gpu::vertex_attr_array![
             0=>Float32x4, 1=>Float32x4, 2=>Float32x4, 3=>Float32x4, 4=>Float32x4, 5=>Float32x4
         ];
-        let mesh_attributes = wgpu::vertex_attr_array![0=>Float32x2, 1=>Float32x2, 2=>Float32x4];
+        let mesh_attributes = horizon_gpu::vertex_attr_array![0=>Float32x2, 1=>Float32x2, 2=>Float32x4];
 
         let premultiplied = mode == BlendMode::Premultiplied;
         let (vertex, fragment, buffer) = match (mesh, premultiplied) {
@@ -517,18 +517,18 @@ impl Renderer2D {
                     BlendMode::SubpixelInk => "fs_subpixel_ink",
                     _ => "fs",
                 },
-                wgpu::VertexBufferLayout {
+                horizon_gpu::VertexBufferLayout {
                     array_stride: size_of::<Quad>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
+                    step_mode: horizon_gpu::VertexStepMode::Instance,
                     attributes: &quad_attributes,
                 },
             ),
             (false, true) => (
                 "vs",
                 "fs_premult",
-                wgpu::VertexBufferLayout {
+                horizon_gpu::VertexBufferLayout {
                     array_stride: size_of::<Quad>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
+                    step_mode: horizon_gpu::VertexStepMode::Instance,
                     attributes: &quad_attributes,
                 },
             ),
@@ -539,18 +539,18 @@ impl Renderer2D {
                 } else {
                     "mesh_fs"
                 },
-                wgpu::VertexBufferLayout {
+                horizon_gpu::VertexBufferLayout {
                     array_stride: size_of::<MeshVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
+                    step_mode: horizon_gpu::VertexStepMode::Vertex,
                     attributes: &mesh_attributes,
                 },
             ),
             (true, true) => (
                 "mesh_vs",
                 "mesh_fs_premult",
-                wgpu::VertexBufferLayout {
+                horizon_gpu::VertexBufferLayout {
                     array_stride: size_of::<MeshVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
+                    step_mode: horizon_gpu::VertexStepMode::Vertex,
                     attributes: &mesh_attributes,
                 },
             ),
@@ -569,20 +569,20 @@ impl Renderer2D {
         } else {
             fragment
         };
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
             label: Some(if mesh {
                 "Horizon mesh canvas"
             } else {
                 "Horizon canvas"
             }),
             layout: Some(layout),
-            vertex: wgpu::VertexState {
+            vertex: horizon_gpu::VertexState {
                 module: shader,
                 entry_point: Some(vertex),
                 compilation_options: Default::default(),
                 buffers: &[Some(buffer)],
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(horizon_gpu::FragmentState {
                 module: shader,
                 entry_point: Some(if mask.is_some_and(|op| op != 0) {
                     if mesh { "mesh_fs_mask" } else { "fs_mask" }
@@ -590,33 +590,33 @@ impl Renderer2D {
                     fragment
                 }),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(horizon_gpu::ColorTargetState {
                     format,
                     blend: blend_state(mode),
                     write_mask: if mask.is_some_and(|op| op != 0) {
-                        wgpu::ColorWrites::empty()
+                        horizon_gpu::ColorWrites::empty()
                     } else {
-                        wgpu::ColorWrites::ALL
+                        horizon_gpu::ColorWrites::ALL
                     },
                 })],
             }),
             primitive: Default::default(),
             multisample: Default::default(),
             depth_stencil: mask.map(|write| {
-                let face = wgpu::StencilFaceState {
-                    compare: wgpu::CompareFunction::Equal,
+                let face = horizon_gpu::StencilFaceState {
+                    compare: horizon_gpu::CompareFunction::Equal,
                     pass_op: match write {
-                        1 => wgpu::StencilOperation::IncrementClamp,
-                        -1 => wgpu::StencilOperation::DecrementClamp,
-                        _ => wgpu::StencilOperation::Keep,
+                        1 => horizon_gpu::StencilOperation::IncrementClamp,
+                        -1 => horizon_gpu::StencilOperation::DecrementClamp,
+                        _ => horizon_gpu::StencilOperation::Keep,
                     },
                     ..Default::default()
                 };
-                wgpu::DepthStencilState {
+                horizon_gpu::DepthStencilState {
                     format: TextureFormat::Stencil8,
                     depth_write_enabled: None,
                     depth_compare: None,
-                    stencil: wgpu::StencilState {
+                    stencil: horizon_gpu::StencilState {
                         front: face,
                         back: face,
                         read_mask: 0xff,
@@ -634,10 +634,10 @@ impl Renderer2D {
         let device = &gpu.device;
         let shared = gpu.canvas_shared();
         let screen = uniform(device, "Horizon viewport", 16);
-        let screen_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let screen_group = device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
             label: Some("Horizon viewport"),
             layout: &shared.viewport,
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[horizon_gpu::BindGroupEntry {
                 binding: 0,
                 resource: screen.as_entire_binding(),
             }],
@@ -682,7 +682,7 @@ impl Renderer2D {
     /// pixels, `scale` output pixels each.
     pub fn draw(
         &mut self,
-        view: &wgpu::TextureView,
+        view: &horizon_gpu::TextureView,
         extent: [u32; 2],
         scale: f32,
         canvas: &Canvas,
@@ -695,7 +695,7 @@ impl Renderer2D {
     /// them may be the target itself, and the work that renders them is submitted before.
     pub fn draw_with_layers(
         &mut self,
-        view: &wgpu::TextureView,
+        view: &horizon_gpu::TextureView,
         extent: [u32; 2],
         scale: f32,
         canvas: &Canvas,
@@ -745,15 +745,15 @@ impl Renderer2D {
                     self.layers.resize(at + 1, None);
                 }
                 if self.layers[at].as_ref().is_none_or(|(bound, _)| bound != view) {
-                    let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                         label: Some("Horizon GPU layer"),
                         layout: &self.textures,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            horizon_gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: BindingResource::TextureView(view),
                             },
-                            wgpu::BindGroupEntry {
+                            horizon_gpu::BindGroupEntry {
                                 binding: 1,
                                 resource: BindingResource::Sampler(
                                     &self.samplers[sampler_slot(Filter::Linear)],
@@ -774,15 +774,15 @@ impl Renderer2D {
             let bound = match self.images.entry(key) {
                 std::collections::hash_map::Entry::Vacant(v) => {
                     let asset = ResidentImage::new(gpu, image)?;
-                    let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    let group = gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                         label: Some("Horizon sprite"),
                         layout: &self.textures,
                         entries: &[
-                            wgpu::BindGroupEntry {
+                            horizon_gpu::BindGroupEntry {
                                 binding: 0,
                                 resource: BindingResource::TextureView(&asset.view),
                             },
-                            wgpu::BindGroupEntry {
+                            horizon_gpu::BindGroupEntry {
                                 binding: 1,
                                 resource: BindingResource::Sampler(
                                     &self.samplers[sampler_slot(image.filter())],
@@ -871,18 +871,18 @@ impl Renderer2D {
                     .as_ref()
                     .is_none_or(|(size, _)| *size != extent)
                 {
-                    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
                         label: Some("Horizon sprite mask"),
-                        size: wgpu::Extent3d {
+                        size: horizon_gpu::Extent3d {
                             width: w,
                             height: h,
                             depth_or_array_layers: 1,
                         },
                         mip_level_count: 1,
                         sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
+                        dimension: horizon_gpu::TextureDimension::D2,
                         format: TextureFormat::Stencil8,
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        usage: horizon_gpu::TextureUsages::RENDER_ATTACHMENT,
                         view_formats: &[],
                         texture_binding_view_dimension: None,
                     });
@@ -913,24 +913,24 @@ impl Renderer2D {
                         });
                 }
             }
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_render_pass(&horizon_gpu::RenderPassDescriptor {
                 label: Some("Horizon canvas"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                color_attachments: &[Some(horizon_gpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
+                    ops: horizon_gpu::Operations {
                         load: clear_op(if first == 0 { clear } else { None }, self.format),
-                        store: wgpu::StoreOp::Store,
+                        store: horizon_gpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: (group != 0).then(|| {
-                    wgpu::RenderPassDepthStencilAttachment {
+                    horizon_gpu::RenderPassDepthStencilAttachment {
                         view: &self.stencil.as_ref().unwrap().1,
                         depth_ops: None,
-                        stencil_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(0),
-                            store: wgpu::StoreOp::Discard,
+                        stencil_ops: Some(horizon_gpu::Operations {
+                            load: horizon_gpu::LoadOp::Clear(0),
+                            store: horizon_gpu::StoreOp::Discard,
                         }),
                     }
                 }),
@@ -1056,11 +1056,11 @@ mod blend_tests {
         }
         assert_eq!(blend_state(BlendMode::Replace), None);
         let multiply = blend_state(BlendMode::Multiply).unwrap();
-        assert_eq!(multiply.color.src_factor, wgpu::BlendFactor::Dst);
+        assert_eq!(multiply.color.src_factor, horizon_gpu::BlendFactor::Dst);
         assert_eq!(
             multiply.color.dst_factor,
-            wgpu::BlendFactor::OneMinusSrcAlpha
+            horizon_gpu::BlendFactor::OneMinusSrcAlpha
         );
-        assert_eq!(multiply.alpha, wgpu::BlendComponent::OVER);
+        assert_eq!(multiply.alpha, horizon_gpu::BlendComponent::OVER);
     }
 }

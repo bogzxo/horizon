@@ -1,7 +1,7 @@
 //! Tier 2: vertex pulling with `draw_indirect`.
 
 use horizon_nanite::gpu::{GpuRasterParams, GpuView};
-use wgpu::{BindGroupLayoutEntry, ShaderStages};
+use horizon_gpu::{BindGroupLayoutEntry, ShaderStages};
 
 use crate::pass::*;
 use crate::raster::geometry_bindings;
@@ -38,15 +38,15 @@ pub const PASSES: &[PassDesc] = &[
 pub fn pipeline(
     gpu: &Gpu,
     desc: &PassDesc,
-    layout: &wgpu::PipelineLayout,
-    module: &wgpu::ShaderModule,
-    primitive: wgpu::PrimitiveState,
-) -> wgpu::RenderPipeline {
-    let options = wgpu::PipelineCompilationOptions::default;
-    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    layout: &horizon_gpu::PipelineLayout,
+    module: &horizon_gpu::ShaderModule,
+    primitive: horizon_gpu::PrimitiveState,
+) -> horizon_gpu::RenderPipeline {
+    let options = horizon_gpu::PipelineCompilationOptions::default;
+    gpu.device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
         label: Some(desc.entry),
         layout: Some(layout),
-        vertex: wgpu::VertexState {
+        vertex: horizon_gpu::VertexState {
             module,
             entry_point: Some(desc.entry),
             compilation_options: options(),
@@ -55,7 +55,7 @@ pub fn pipeline(
         primitive,
         depth_stencil: Some(depth_state()),
         multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(horizon_gpu::FragmentState {
             module,
             entry_point: Some(desc.also[0]),
             compilation_options: options(),

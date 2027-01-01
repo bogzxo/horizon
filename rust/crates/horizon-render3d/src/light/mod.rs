@@ -16,7 +16,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2};
 use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{CLASS_FABRIC, GpuEnvironment, GpuFroxelView, GpuLight, GpuView, INSTANCE_SWAYS, LIGHT_SPOT, SUN_SHADOWS};
-use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
+use horizon_gpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 use crate::at_once::{array_at_once, join};
 use crate::capture::view_slots;
@@ -56,7 +56,7 @@ static WHOLE: AtomicBool = AtomicBool::new(false);
 const NEAREST: BindGroupLayoutEntry = BindGroupLayoutEntry {
     binding: 5,
     visibility: F,
-    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+    ty: horizon_gpu::BindingType::Sampler(horizon_gpu::SamplerBindingType::NonFiltering),
     count: None,
 };
 /// Texels of the table a side.
@@ -74,7 +74,7 @@ const CHANGED: usize = 6;
 /// What `filter_places` in shadow_bits.wgsl takes, two places in each. See [`filter_places`].
 type FilterPlaces = [[f32; 4]; 40];
 /// A bit for each lamp that reaches a pixel, and four for the sun.
-const BITS_FORMAT: wgpu::TextureFormat = crate::resources::VISIBILITY_FORMAT;
+const BITS_FORMAT: horizon_gpu::TextureFormat = crate::resources::VISIBILITY_FORMAT;
 const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
     &[
         uniform::<GpuView>(0, C),
@@ -264,24 +264,24 @@ struct ViewGroup {
     froxel: Input,
     inputs: Input,
     /// For each of `ViewResources::indirect`.
-    groups: [wgpu::BindGroup; 2],
+    groups: [horizon_gpu::BindGroup; 2],
     /// Writes the bits that `groups` read.
-    bits: wgpu::BindGroup,
+    bits: horizon_gpu::BindGroup,
     /// The lights of each tile, which `groups` read too.
-    list: wgpu::Buffer,
+    list: horizon_gpu::Buffer,
 }
 
 /// Bind groups that hold as long as `SceneResources::generation` does.
 struct SceneGroups {
     made_for: u64,
-    masks: wgpu::BindGroup,
-    lights: wgpu::BindGroup,
-    shadows: wgpu::BindGroup,
-    bits_lights: wgpu::BindGroup,
-    bits_shadows: wgpu::BindGroup,
-    sort_lights: wgpu::BindGroup,
-    sorted_lights: wgpu::BindGroup,
-    sorted_shadows: wgpu::BindGroup,
+    masks: horizon_gpu::BindGroup,
+    lights: horizon_gpu::BindGroup,
+    shadows: horizon_gpu::BindGroup,
+    bits_lights: horizon_gpu::BindGroup,
+    bits_shadows: horizon_gpu::BindGroup,
+    sort_lights: horizon_gpu::BindGroup,
+    sorted_lights: horizon_gpu::BindGroup,
+    sorted_shadows: horizon_gpu::BindGroup,
 }
 
 /// `LAMP_*` in shadow.wgsl.
@@ -302,7 +302,7 @@ const SLOTS: u64 = ((1 << LAMP_SUN) - 1) | (((1 << MORE_SLOTS) - 1) << 32);
 /// the same one.
 struct LampSlots {
     /// One word a light.
-    buffer: wgpu::Buffer,
+    buffer: horizon_gpu::Buffer,
     slots: Vec<u32>,
     /// The balls that the lights they were made for shine in, with a negative range for one without shadows.
     made_for: Vec<[f32; 4]>,
@@ -416,14 +416,14 @@ fn filter_places() -> Vec<[f32; 2]> {
     ["const TILE = ", "const SUN_TILE = "].into_iter().flat_map(table).collect()
 }
 
-fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
+fn compute(gpu: &Gpu, at: usize, layouts: &[horizon_gpu::BindGroupLayout], constants: &[(&str, f64)]) -> horizon_gpu::ComputePipeline {
     let pass = &PASSES[at];
-    gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
         label: Some(pass.entry),
         layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
         module: &own_shader(&gpu.device, pass.module()),
         entry_point: Some(pass.entry),
-        compilation_options: wgpu::PipelineCompilationOptions {
+        compilation_options: horizon_gpu::PipelineCompilationOptions {
             constants,
             // These clear what they add to by themselves, all at once in place of one after the other.
             zero_initialize_workgroup_memory: at != BITS && at != SORTED && at != MASKS,
@@ -432,9 +432,9 @@ fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &
     })
 }
 
-fn lit(gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>], constants: &[(&str, f64)]) -> wgpu::RenderPipeline {
+fn lit(gpu: &Gpu, layouts: &[Vec<horizon_gpu::BindGroupLayout>], constants: &[(&str, f64)]) -> horizon_gpu::RenderPipeline {
     // The sky has depth 0, and the triangle lies there too. The shader says how much of what is in the image stays.
-    let (behind, kept) = (wgpu::CompareFunction::Less, wgpu::BlendFactor::SrcAlpha);
+    let (behind, kept) = (horizon_gpu::CompareFunction::Less, horizon_gpu::BlendFactor::SrcAlpha);
     let module = own_shader(&gpu.device, PASSES[LIT].module());
     over_hdr(gpu, &PASSES[LIT], &module, &layouts[LIT], behind, kept, constants)
 }
@@ -460,12 +460,12 @@ fn has_own_light(world: &RenderWorld3D) -> bool {
 
 /// What reads shadows.
 struct Shadowed {
-    lit: wgpu::RenderPipeline,
-    bits: wgpu::ComputePipeline,
+    lit: horizon_gpu::RenderPipeline,
+    bits: horizon_gpu::ComputePipeline,
 }
 
 impl Shadowed {
-    fn new(gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>], constants: &[(&str, f64)]) -> Self {
+    fn new(gpu: &Gpu, layouts: &[Vec<horizon_gpu::BindGroupLayout>], constants: &[(&str, f64)]) -> Self {
         let (lit, bits) = join(|| lit(gpu, layouts, constants), || compute(gpu, BITS, &layouts[BITS], constants));
         Self { lit, bits }
     }
@@ -479,7 +479,7 @@ type BitsKind = [u32; 3];
 /// and [`Shadowed::bits`], which knows of everything, does their work until they are there.
 #[derive(Default)]
 struct Apart {
-    made: Vec<(BitsKind, Late<wgpu::ComputePipeline>)>,
+    made: Vec<(BitsKind, Late<horizon_gpu::ComputePipeline>)>,
     /// Whether a window goes on meanwhile. A tool or a test waits for them.
     window: bool,
     /// Whether any scene may come next, as in an editor. Then those that no frame has asked for yet are made too, one after the other.
@@ -504,7 +504,7 @@ impl Apart {
     }
 
     /// Orders it if nobody has, and takes it in once it is there.
-    fn ask(&mut self, gpu: &Gpu, layouts: &[wgpu::BindGroupLayout], kind: BitsKind) -> usize {
+    fn ask(&mut self, gpu: &Gpu, layouts: &[horizon_gpu::BindGroupLayout], kind: BitsKind) -> usize {
         let at = self.at(kind);
         let layouts = layouts.to_vec();
         self.made[at].1.get(gpu, move |gpu| {
@@ -515,7 +515,7 @@ impl Apart {
     }
 
     /// The `wanted` ones, or none of them while one is missing, because one of two alone leaves out what the other one finds.
-    fn get(&mut self, gpu: &Gpu, layouts: &[wgpu::BindGroupLayout], wanted: &[BitsKind]) -> Vec<&wgpu::ComputePipeline> {
+    fn get(&mut self, gpu: &Gpu, layouts: &[horizon_gpu::BindGroupLayout], wanted: &[BitsKind]) -> Vec<&horizon_gpu::ComputePipeline> {
         #[cfg(test)]
         if self.held {
             return vec![];
@@ -531,37 +531,37 @@ impl Apart {
 }
 
 pub struct Light {
-    layouts: Vec<Vec<wgpu::BindGroupLayout>>,
-    masks: wgpu::ComputePipeline,
+    layouts: Vec<Vec<horizon_gpu::BindGroupLayout>>,
+    masks: horizon_gpu::ComputePipeline,
     /// See [`PLAIN`].
-    plain: wgpu::RenderPipeline,
-    daylight: Late<wgpu::RenderPipeline>,
+    plain: horizon_gpu::RenderPipeline,
+    daylight: Late<horizon_gpu::RenderPipeline>,
     /// See [`HAIR`].
-    hair: Late<wgpu::RenderPipeline>,
+    hair: Late<horizon_gpu::RenderPipeline>,
     /// See [`OWN_LIGHT`].
-    responses: Late<wgpu::RenderPipeline>,
+    responses: Late<horizon_gpu::RenderPipeline>,
     still: Shadowed,
     /// The same with the shadows of plants that sway.
     swaying: Late<Shadowed>,
     /// With [`crate::trial::LEAVE_OUT`] and [`crate::trial::LIGHT_COUNTS`], what they were at, and `plain` with the first.
-    tried: Option<([u32; 3], Shadowed, wgpu::RenderPipeline)>,
+    tried: Option<([u32; 3], Shadowed, horizon_gpu::RenderPipeline)>,
     apart: Apart,
     sorting: sorting::Sorting,
     counts: counts::Counts,
     slots: LampSlots,
-    table: wgpu::TextureView,
+    table: horizon_gpu::TextureView,
     /// Fills the table, once.
-    make_table: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
-    sampler: wgpu::Sampler,
-    nearest: wgpu::Sampler,
+    make_table: Option<(horizon_gpu::ComputePipeline, horizon_gpu::BindGroup)>,
+    sampler: horizon_gpu::Sampler,
+    nearest: horizon_gpu::Sampler,
     /// See [`filter_places`].
-    places: wgpu::Buffer,
+    places: horizon_gpu::Buffer,
     atmosphere: Atmosphere,
     views: Vec<Option<ViewGroup>>,
     scene: Option<SceneGroups>,
     /// With the generation of the maps.
     /// With their generations, the one that was made last at the end. The faces of the light probes go to and fro between some.
-    skies: Vec<(u64, wgpu::BindGroup)>,
+    skies: Vec<(u64, horizon_gpu::BindGroup)>,
     /// The sky that the light probes see, once there are some.
     fixed_sky: Option<Box<Atmosphere>>,
 }
@@ -569,16 +569,16 @@ pub struct Light {
 impl Light {
     pub fn new(gpu: &Gpu) -> Self {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
-        let table = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let table = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
             label: Some("BRDF table"),
-            size: wgpu::Extent3d { width: TABLE_SIZE, height: TABLE_SIZE, depth_or_array_layers: 1 },
+            size: horizon_gpu::Extent3d { width: TABLE_SIZE, height: TABLE_SIZE, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+            dimension: horizon_gpu::TextureDimension::D2,
             format: TABLE_FORMAT,
-            usage: wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
+            usage: horizon_gpu::TextureUsages::STORAGE_BINDING
+                | horizon_gpu::TextureUsages::TEXTURE_BINDING
+                | horizon_gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -607,7 +607,7 @@ impl Light {
             make_table: Some((make_table, into_table)),
             table,
             sampler: linear_sampler(gpu),
-            nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
+            nearest: gpu.device.create_sampler(&horizon_gpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
             places,
             atmosphere,
             views: vec![],
@@ -667,7 +667,7 @@ impl Light {
             (14, self.counts.buffer.as_entire_binding()),
             (15, list.as_entire_binding()),
         ];
-        let lit = |indirect: &wgpu::TextureView| bind(gpu, "lighting view", &self.layouts[LIT][0], &[
+        let lit = |indirect: &horizon_gpu::TextureView| bind(gpu, "lighting view", &self.layouts[LIT][0], &[
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
             (2, scene.froxel_view.as_entire_binding()),
@@ -704,7 +704,7 @@ impl Light {
         let to_bits = [(0, lights.clone()), (1, masks), (4, self.slots.buffer.as_entire_binding()), (8, lights)];
         let [first, _, slots, uniform] = to_bits.clone();
         let shadows = |pass: usize| {
-            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            gpu.device.create_bind_group(&horizon_gpu::BindGroupDescriptor {
                 label: Some("shadows"),
                 layout: &self.layouts[pass][3],
                 entries: &sample_entries(scene),

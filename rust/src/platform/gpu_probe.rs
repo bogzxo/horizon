@@ -15,9 +15,9 @@ pub(super) struct Probe {
     of_trial: bool,
 }
 struct Timer {
-    queries: wgpu::QuerySet,
-    resolve: wgpu::Buffer,
-    staging: wgpu::Buffer,
+    queries: horizon_gpu::QuerySet,
+    resolve: horizon_gpu::Buffer,
+    staging: horizon_gpu::Buffer,
     pending: Option<Receiver<bool>>,
 }
 fn milliseconds(bytes: &[u8], period: f32) -> Option<f64> {
@@ -29,7 +29,7 @@ fn milliseconds(bytes: &[u8], period: f32) -> Option<f64> {
 impl Timer {
     fn new(gpu: &GraphicsDevice) -> Self {
         let buffer = |usage| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            gpu.device.create_buffer(&horizon_gpu::BufferDescriptor {
                 label: Some("2D queue timing"),
                 size: 16,
                 usage,
@@ -37,21 +37,21 @@ impl Timer {
             })
         };
         Self {
-            queries: gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+            queries: gpu.device.create_query_set(&horizon_gpu::QuerySetDescriptor {
                 label: Some("2D queue interval"),
-                ty: wgpu::QueryType::Timestamp,
+                ty: horizon_gpu::QueryType::Timestamp,
                 count: 2,
             }),
-            resolve: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
-            staging: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+            resolve: buffer(horizon_gpu::BufferUsages::QUERY_RESOLVE | horizon_gpu::BufferUsages::COPY_SRC),
+            staging: buffer(horizon_gpu::BufferUsages::COPY_DST | horizon_gpu::BufferUsages::MAP_READ),
             pending: None,
         }
     }
-    fn marker(&self, encoder: &mut wgpu::CommandEncoder, start: bool) {
+    fn marker(&self, encoder: &mut horizon_gpu::CommandEncoder, start: bool) {
         // Pass boundaries work with WebGPU's timestamp-query alone.
-        drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        drop(encoder.begin_compute_pass(&horizon_gpu::ComputePassDescriptor {
             label: Some("2D timing marker"),
-            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+            timestamp_writes: Some(horizon_gpu::ComputePassTimestampWrites {
                 query_set: &self.queries,
                 beginning_of_pass_write_index: (!start).then_some(1),
                 end_of_pass_write_index: start.then_some(0),
@@ -62,7 +62,7 @@ impl Timer {
         let mut result = None;
         if let Some(rx) = &self.pending {
             #[cfg(not(target_arch = "wasm32"))]
-            let _ = crate::graphics::poll(&gpu.device, wgpu::PollType::Poll);
+            let _ = crate::graphics::poll(&gpu.device, horizon_gpu::PollType::Poll);
             match rx.try_recv() {
                 Ok(true) => {
                     if let Ok(bytes) = self.staging.slice(..).get_mapped_range() {
@@ -98,7 +98,7 @@ impl Timer {
         self.pending = Some(rx);
         self.staging
             .slice(..)
-            .map_async(wgpu::MapMode::Read, move |status| {
+            .map_async(horizon_gpu::MapMode::Read, move |status| {
                 let _ = tx.send(status.is_ok());
             });
     }
@@ -109,7 +109,7 @@ impl Probe {
             timer: gpu
                 .device
                 .features()
-                .contains(wgpu::Features::TIMESTAMP_QUERY)
+                .contains(horizon_gpu::Features::TIMESTAMP_QUERY)
                 .then(|| Timer::new(gpu)),
             report_at: diagnostics.then(|| Instant::now() + Duration::from_secs(1)),
             memory: None,
