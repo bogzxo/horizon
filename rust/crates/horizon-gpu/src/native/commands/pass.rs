@@ -147,6 +147,12 @@ impl<'a> Tables<'a> {
                     batch.raw.set_bind_group(&*layout.raw, i as u32, &*group.0.raw, &b.offsets);
                 }
             }
+            #[cfg(target_vendor = "apple")]
+            if self.dirty & (1 << i) != 0 {
+                for scene in &group.0.scenes {
+                    batch.require_ray_meshes(scene);
+                }
+            }
             if let Some(ref mut uses) = uses {
                 uses.group(&group.0);
             }

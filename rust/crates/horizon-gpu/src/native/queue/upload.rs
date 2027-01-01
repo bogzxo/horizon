@@ -65,6 +65,12 @@ impl Uploads {
 
 impl Queue {
     pub fn write_buffer(&self, dst: &Buffer, offset: u64, data: &[u8]) {
+        self.upload_then(dst, offset, data, None);
+    }
+
+    // Keep acceleration structure input and its build adjacent even if a
+    // different thread submits a frame or refits the same scene concurrently.
+    pub(in crate::native) fn upload_then(&self, dst: &Buffer, offset: u64, data: &[u8], after: Option<Command>) {
         if data.is_empty() || self.0.ctx.errors.gone() {
             return;
         }
@@ -80,6 +86,7 @@ impl Queue {
             dst.clone(),
             driver::BufferCopy { src_offset: start, dst_offset: offset, size: BufferSize::new(length).unwrap() },
         ));
+        uploads.commands.extend(after);
     }
 
     pub fn write_texture(

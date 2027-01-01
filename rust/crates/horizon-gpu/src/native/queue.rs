@@ -25,6 +25,9 @@ pub struct QueueStats {
     pub encoders: u64,
     pub buffer_barriers: u64,
     pub texture_barriers: u64,
+    pub ray_mesh_builds: u64,
+    pub ray_scene_builds: u64,
+    pub ray_scene_updates: u64,
 }
 
 static NEXT_TIMELINE: AtomicU64 = AtomicU64::new(1);
@@ -123,6 +126,8 @@ impl Timeline {
         unsafe {
             encoder.begin_encoding(Some("Horizon"))?;
         }
+        #[cfg(target_vendor = "apple")]
+        let ray_dependencies;
         let leases = {
             let mut batch = Batch {
                 ctx,
@@ -131,6 +136,8 @@ impl Timeline {
                 frames: SmallVec::new(),
                 buffers: SmallVec::new(),
                 stats: &mut self.stats,
+                #[cfg(target_vendor = "apple")]
+                ray_dependencies: Vec::new(),
             };
             for list in &work {
                 if let Err(error) = batch.execute(&list.commands) {
@@ -143,6 +150,10 @@ impl Timeline {
             }
             batch.flush();
             batch.present();
+            #[cfg(target_vendor = "apple")]
+            {
+                ray_dependencies = batch.ray_dependencies;
+            }
             batch
                 .frames
                 .into_iter()
@@ -155,8 +166,19 @@ impl Timeline {
         // SAFETY: recording is complete and every used drawable is held until
         // submit returns. Flight retains all commands and resources to the fence.
         let native = unsafe { encoder.end_encoding()? };
+        #[cfg(target_vendor = "apple")]
+        if !ray_dependencies.is_empty() {
+            let meshes = ray_dependencies.iter().flat_map(RayScene::dependencies).collect::<Vec<_>>();
+            // SAFETY: the recorder and completed command buffer belong to this
+            // device. Every referenced mesh stays alive in the same Flight.
+            unsafe {
+                encoder.set_acceleration_structure_dependencies(std::slice::from_ref(&native), &meshes);
+            }
+        }
         let guards = leases.iter().map(|lease| lease.raw.read()).collect::<SmallVec<[_; 2]>>();
         let frames = guards.iter().map(|g| g.as_deref().unwrap()).collect::<SmallVec<[_; 2]>>();
+        // SAFETY: every command, presentable image and fence belongs to this
+        // queue. Guards cover submission and Flight retains the work to retirement.
         unsafe {
             ctx.queue.submit(&[&*native], &frames, (ctx.fence(), serial))?;
         }

@@ -9,6 +9,8 @@ const MIB: u64 = 1 << 20;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Caps3D {
     pub timestamps: bool,
+    /// Inline ray traversal of native triangle acceleration structures.
+    pub ray_queries: bool,
     /// Task and mesh shaders, with limits that hold the renderer's own.
     pub mesh_shaders: bool,
     /// 64-bit atomics on buffers.
@@ -59,6 +61,7 @@ impl Caps3D {
     /// Everything the renderer knows how to use.
     pub const ALL: Self = Self {
         timestamps: true,
+        ray_queries: true,
         mesh_shaders: true,
         int64_buffer: true,
         int64_texture: true,
@@ -94,6 +97,12 @@ impl Caps3D {
             .min(Self::LARGEST_BINDING);
         Self {
             timestamps: features.contains(Features::TIMESTAMP_QUERY),
+            ray_queries: !cfg!(target_arch = "wasm32")
+                && features.contains(Features::EXPERIMENTAL_RAY_QUERY)
+                && limits.max_blas_primitive_count > 0
+                && limits.max_blas_geometry_count > 0
+                && limits.max_tlas_instance_count > 0
+                && limits.max_acceleration_structures_per_shader_stage > 0,
             mesh_shaders: features.contains(Features::EXPERIMENTAL_MESH_SHADER)
                 && holds_cluster_meshes(limits),
             int64_buffer: features.contains(INT64_BUFFER),
@@ -123,6 +132,7 @@ impl Caps3D {
     }
 
     fn that_work_with(mut self, backend: horizon_gpu::Backend, kind: horizon_gpu::DeviceType, metal_mesh: bool) -> Self {
+        self.ray_queries &= kind != horizon_gpu::DeviceType::Cpu && backend != horizon_gpu::Backend::BrowserWebGpu;
         self.bc &= backend != horizon_gpu::Backend::BrowserWebGpu || kind != horizon_gpu::DeviceType::Cpu;
         self.mesh_shaders &= backend != horizon_gpu::Backend::Vulkan || kind != horizon_gpu::DeviceType::Cpu;
         if backend == horizon_gpu::Backend::Metal && !metal_mesh {
@@ -135,6 +145,7 @@ impl Caps3D {
     pub fn and(self, other: Self) -> Self {
         Self {
             timestamps: self.timestamps && other.timestamps,
+            ray_queries: self.ray_queries && other.ray_queries,
             mesh_shaders: self.mesh_shaders && other.mesh_shaders,
             int64_buffer: self.int64_buffer && other.int64_buffer,
             int64_texture: self.int64_texture && other.int64_texture,
@@ -151,6 +162,7 @@ impl Caps3D {
     pub(crate) fn features(&self) -> Features {
         [
             (self.timestamps, Features::TIMESTAMP_QUERY),
+            (self.ray_queries, Features::EXPERIMENTAL_RAY_QUERY),
             (self.mesh_shaders, Features::EXPERIMENTAL_MESH_SHADER),
             (self.int64_buffer, INT64_BUFFER),
             (self.int64_texture, INT64_TEXTURE),
@@ -180,6 +192,13 @@ impl Caps3D {
                 supported.max_binding_array_elements_per_shader_stage;
             limits.max_binding_array_sampler_elements_per_shader_stage =
                 supported.max_binding_array_sampler_elements_per_shader_stage;
+        }
+        if self.ray_queries {
+            limits.max_blas_primitive_count = supported.max_blas_primitive_count;
+            limits.max_blas_geometry_count = supported.max_blas_geometry_count;
+            limits.max_tlas_instance_count = supported.max_tlas_instance_count;
+            limits.max_acceleration_structures_per_shader_stage = supported.max_acceleration_structures_per_shader_stage;
+            limits.max_buffers_and_acceleration_structures_per_shader_stage = supported.max_buffers_and_acceleration_structures_per_shader_stage;
         }
         if self.mesh_shaders {
             // All of these are 0 by default, which allows no mesh draw at all.
@@ -229,6 +248,11 @@ mod tests {
             max_binding_array_elements_per_shader_stage: 500_000,
             max_binding_array_sampler_elements_per_shader_stage: 1_000,
             max_bind_groups: 8,
+            max_blas_primitive_count: 1 << 20,
+            max_blas_geometry_count: 32,
+            max_tlas_instance_count: 1024,
+            max_acceleration_structures_per_shader_stage: 2,
+            max_buffers_and_acceleration_structures_per_shader_stage: 128,
             max_storage_buffers_per_shader_stage: 64,
             ..Limits::default().using_recommended_minimum_mesh_shader_values()
         }
@@ -300,6 +324,10 @@ mod tests {
             without(Features::SHADER_INT64).raster(),
             (HardwareRaster::MeshShaders, SoftwareRaster::Off)
         );
+        assert!(!without(Features::EXPERIMENTAL_RAY_QUERY).ray_queries);
+        let no_instances = Limits { max_tlas_instance_count: 0, ..rich() };
+        assert!(!Caps3D::offered(all, &no_instances).ray_queries);
+        assert!(!Caps3D::ALL.that_work_on(horizon_gpu::Backend::Vulkan, horizon_gpu::DeviceType::Cpu).ray_queries);
         // Mesh shaders that cannot draw a whole cluster are no use.
         let small = Limits { max_mesh_output_primitives: 100, ..rich() };
         assert!(!Caps3D::offered(all, &small).mesh_shaders);

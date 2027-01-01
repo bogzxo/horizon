@@ -135,6 +135,9 @@ fn buffer_flags(usage: BufferUsages) -> Bu {
 
 impl Device {
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
+        self.allocate(desc, Bu::empty())
+    }
+    pub(super) fn allocate(&self, desc: &BufferDescriptor<'_>, internal: Bu) -> Buffer {
         let size = desc.size;
         let usage = desc.usage;
         let ctx = &self.0.ctx;
@@ -149,7 +152,7 @@ impl Device {
                 || (usage - BufferUsages::COPY_DST - BufferUsages::MAP_READ).is_empty(),
             "only readback buffers support a read mapping"
         );
-        let flags = if upload { Bu::MAP_WRITE | Bu::COPY_SRC } else { buffer_flags(usage) | Bu::COPY_DST };
+        let flags = if upload { Bu::MAP_WRITE | Bu::COPY_SRC } else { buffer_flags(usage) | Bu::COPY_DST | internal };
         let capacity = size.max(4).next_multiple_of(4);
         let native = driver::BufferDescriptor {
             label: desc.label,

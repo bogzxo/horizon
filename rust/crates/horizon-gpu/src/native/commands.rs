@@ -41,6 +41,7 @@ pub(super) enum Command {
     Upload(Buffer, Region, TexelCopyBufferLayout, Extent3d),
     Download(Region, Buffer, TexelCopyBufferLayout, Extent3d),
     Blit(Region, Region, Extent3d),
+    Build(Box<RayBuild>),
     Compute(Box<Compute>),
     Render(Box<Render>),
     Time(QuerySet, u32),
@@ -80,6 +81,8 @@ pub(super) struct Batch<'a> {
     pub frames: SmallVec<[&'a Texture; 2]>,
     pub buffers: SmallVec<[driver::BufferBarrier<'a, dyn driver::DynBuffer>; 16]>,
     pub stats: &'a mut QueueStats,
+    #[cfg(target_vendor = "apple")]
+    pub ray_dependencies: Vec<RayScene>,
 }
 
 impl<'a> Batch<'a> {
@@ -103,6 +106,7 @@ impl<'a> Batch<'a> {
                     Command::Upload(src, dst, layout, size) => self.copy_image(src, dst, *layout, *size, true),
                     Command::Download(src, dst, layout, size) => self.copy_image(dst, src, *layout, *size, false),
                     Command::Blit(src, dst, size) => self.blit(src, dst, *size),
+                    Command::Build(build) => self.build_rays(build),
                     Command::Compute(pass) => self.compute(pass),
                     Command::Render(pass) => self.render(pass)?,
                     Command::Time(set, index) => self.timestamp(set, *index),

@@ -33,6 +33,7 @@ pub struct BindGroupEntry<'a> {
 pub enum BindingResource<'a> {
     Buffer(BufferBinding<'a>),
     Sampler(&'a Sampler),
+    AccelerationStructure(&'a RayScene),
     TextureView(&'a TextureView),
     TextureViewArray(&'a [&'a TextureView]),
 }
@@ -65,6 +66,8 @@ pub(super) struct Table {
     pub buffers: Box<[(Buffer, Bu)]>,
     pub views: Box<[(TextureView, Tu)]>,
     _samplers: Box<[Sampler]>,
+    #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+    pub scenes: Box<[RayScene]>,
     // (alignment, maximum offset), in ascending binding order
     dynamic: SmallVec<[(u32, u64); 2]>,
 }
@@ -93,6 +96,9 @@ impl Device {
         assert!(entries.windows(2).all(|w| w[0].binding != w[1].binding), "duplicate binding");
         for e in &entries {
             assert!(e.binding < ctx.limits.max_bindings_per_bind_group);
+            if let BindingType::AccelerationStructure { vertex_return } = e.ty {
+                assert!(ctx.features.contains(Features::EXPERIMENTAL_RAY_QUERY) && !vertex_return);
+            }
             if e.count.is_some() {
                 assert!(
                     ctx.features.contains(Features::TEXTURE_BINDING_ARRAY)
@@ -150,6 +156,8 @@ impl Device {
         let mut buffers = SmallVec::<[_; 8]>::new();
         let mut samplers = SmallVec::<[_; 4]>::new();
         let mut textures = SmallVec::<[_; 8]>::new();
+        let mut scenes = SmallVec::<[_; 1]>::new();
+        let mut keep_scenes = Vec::new();
         let mut keep_buffers = Vec::new();
         let mut keep_views = Vec::new();
         let mut keep_samplers = Vec::new();
@@ -190,6 +198,16 @@ impl Device {
                     keep_buffers.push((b.buffer.clone(), state));
                     index
                 }
+                (
+                    BindingResource::AccelerationStructure(scene),
+                    BindingType::AccelerationStructure { vertex_return: false },
+                ) => {
+                    ctx.check(&scene.0.raw.ctx);
+                    let index = scenes.len();
+                    scenes.push(&*scene.0.raw);
+                    keep_scenes.push((*scene).clone());
+                    index
+                }
                 (BindingResource::Sampler(s), BindingType::Sampler(ty)) => {
                     ctx.check(&s.0.raw.ctx);
                     assert_eq!(s.0.comparison, ty == SamplerBindingType::Comparison);
@@ -225,7 +243,7 @@ impl Device {
             samplers: &samplers,
             textures: &textures,
             entries: &entries,
-            acceleration_structures: &[],
+            acceleration_structures: &scenes,
             external_textures: &[],
         };
         // SAFETY: each binding has a matching resource of the declared type and
@@ -238,6 +256,7 @@ impl Device {
             buffers: keep_buffers.into(),
             views: keep_views.into(),
             _samplers: keep_samplers.into(),
+            scenes: keep_scenes.into(),
         }))
     }
 }

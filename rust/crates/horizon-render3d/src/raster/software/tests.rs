@@ -105,6 +105,7 @@ const ALL: Card = Card {
     longest: 8_192,
 };
 const NO_CAPS: Caps3D = Caps3D {
+    ray_queries: false,
     timestamps: false,
     mesh_shaders: false,
     int64_buffer: false,

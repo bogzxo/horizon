@@ -338,7 +338,7 @@ impl GraphicsDevice {
         let experimental = horizon_gpu::ExperimentalFeatures::disabled;
         Self::request_caps(instance, surface, wanted, experimental).await
     }
-    /// `experimental` is called only for an adapter with mesh shaders.
+    /// `experimental` is called only for an adapter with mesh shaders or ray queries.
     async fn request_caps(
         instance: &horizon_gpu::Instance,
         surface: Option<&horizon_gpu::Surface<'_>>,
@@ -351,9 +351,10 @@ impl GraphicsDevice {
         let mut caps = Caps3D::offered(adapter.features(), &supported)
             .that_work_on(info.backend, info.device_type)
             .and(wanted);
-        if caps != Caps3D::default() {
+        while caps != Caps3D::default() {
+            let supported = adapter.limits();
             let limits = caps.limits(required_limits(&supported), &supported);
-            let experimental = if caps.mesh_shaders {
+            let experimental = if caps.mesh_shaders || caps.ray_queries {
                 experimental()
             } else {
                 horizon_gpu::ExperimentalFeatures::disabled()
@@ -364,12 +365,19 @@ impl GraphicsDevice {
                     return Ok((gpu, caps));
                 }
                 Err(error) => {
-                    horizon_core::log_warning!(
-                        "the device for 3D was refused, trying a plain one: {error}"
-                    );
-                    // A browser hands out one device an adapter.
+                    // A browser hands out one device per adapter. On desktop
+                    // keep the existing raster tier if ray queries were refused.
                     adapter = Self::adapter(instance, surface).await?;
-                    caps = Caps3D::default();
+                    if caps.ray_queries {
+                        horizon_core::log_warning!("device refused, trying without ray queries: {error}");
+                        caps.ray_queries = false;
+                        let info = adapter.get_info();
+                        caps = caps.and(Caps3D::offered(adapter.features(), &adapter.limits())
+                            .that_work_on(info.backend, info.device_type));
+                    } else {
+                        horizon_core::log_warning!("the device for 3D was refused, trying a plain one: {error}");
+                        caps = Caps3D::default();
+                    }
                 }
             }
         }

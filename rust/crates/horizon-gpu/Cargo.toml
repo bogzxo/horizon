@@ -17,6 +17,7 @@ raw-window-handle = { version = "0.6", features = ["std"] }
 thiserror = "2"
 smallvec = "1"
 parking_lot = "0.12"
+bytemuck.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 horizon-drivers = { path = "../../vendor/horizon-drivers", features = ["dx12", "vulkan"] }
