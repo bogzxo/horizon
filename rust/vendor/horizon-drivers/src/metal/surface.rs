@@ -422,6 +422,7 @@ impl crate::Surface for super::Surface {
             },
             drawable: ProtocolObject::from_retained(drawable),
             present_with_transaction: render_layer.presentsWithTransaction(),
+            minimum_duration: 0.0,
         };
 
         Ok(crate::AcquiredSurfaceTexture {

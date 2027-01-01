@@ -4,6 +4,21 @@ use super::*;
 
 use crate::MetalFxMode;
 
+mod interpolation;
+pub use interpolation::*;
+
+fn matches_image(ctx: &Arc<Context>, t: &Texture, format: TextureFormat, size: [u32; 2], usage: TextureUsages) -> bool {
+    Arc::ptr_eq(&t.0.ctx, ctx)
+        && matches!(t.0.storage, Storage::Device(_))
+        && t.format() == format
+        && t.usage().contains(usage)
+        && t.dimension() == TextureDimension::D2
+        && t.size().depth_or_array_layers == 1
+        && t.sample_count() == 1
+        && t.mip_level_count() == 1
+        && [t.width(), t.height()] == size
+}
+
 /// Native hardware and OS support. A particular size or texture layout
 /// may still be rejected when creating a scaler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -34,10 +49,23 @@ pub struct MetalFxScaler {
     provider: Arc<Mutex<metal::Scaler>>,
 }
 
+impl MetalFxScaler {
+    /// Two views of one temporal history, including the same device and size.
+    pub fn shares_history(&self, other: &Self) -> bool {
+        if !Arc::ptr_eq(&self.ctx, &other.ctx) {
+            return false;
+        }
+        #[cfg(target_vendor = "apple")]
+        return Arc::ptr_eq(&self.provider, &other.provider);
+        #[cfg(not(target_vendor = "apple"))]
+        false
+    }
+}
+
 impl Device {
     pub fn metal_fx_support(&self) -> MetalFxSupport {
         #[cfg(target_vendor = "apple")]
-        return metal::support(&*self.0.ctx.device);
+        return *self.0.ctx.metal_fx.get_or_init(|| metal::support(&*self.0.ctx.device));
         #[cfg(not(target_vendor = "apple"))]
         MetalFxSupport::default()
     }
@@ -102,17 +130,7 @@ impl CommandEncoder {
     ) -> VideoResult<Evaluation> {
         use TextureFormat::*;
         let ctx = &self.stream.ctx;
-        let valid = |t: &Texture, format, size, usage| {
-            Arc::ptr_eq(&t.0.ctx, ctx)
-                && matches!(t.0.storage, Storage::Device(_))
-                && t.format() == format
-                && t.usage().contains(usage)
-                && t.dimension() == TextureDimension::D2
-                && t.size().depth_or_array_layers == 1
-                && t.sample_count() == 1
-                && t.mip_level_count() == 1
-                && [t.width(), t.height()] == size
-        };
+        let valid = |t: &Texture, format, size, usage| matches_image(ctx, t, format, size, usage);
         if !Arc::ptr_eq(&scaler.ctx, ctx)
             || !Arc::ptr_eq(&fallback.ctx, ctx)
             || !valid(

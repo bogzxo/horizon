@@ -7,6 +7,8 @@ handle!(Queue, Runtime);
 /// before the device, which in turn is destroyed before the adapter.
 pub(super) struct Context {
     pub video: Video,
+    #[cfg(target_vendor = "apple")]
+    pub metal_fx: std::sync::OnceLock<MetalFxSupport>,
     fence: Option<Box<dyn driver::DynFence>>,
     pub zeros: std::sync::OnceLock<Box<dyn driver::DynBuffer>>,
     pub queue: Box<dyn driver::DynQueue>,
@@ -99,6 +101,8 @@ impl Device {
         let fence = unsafe { raw.device.create_fence() }.map_err(|e| RequestDeviceError(e.to_string()))?;
         let ctx = Arc::new(Context {
             video: Video::attach(&adapter, &*raw.device),
+            #[cfg(target_vendor = "apple")]
+            metal_fx: std::sync::OnceLock::new(),
             rates: ShadingRateSupport::query(&*raw.device),
             fence: Some(fence),
             zeros: Default::default(),

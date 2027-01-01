@@ -187,3 +187,99 @@ impl Scaler {
         Ok(())
     }
 }
+
+use objc2_metal_fx::{MTLFXFrameInterpolatableScaler, MTLFXFrameInterpolator, MTLFXFrameInterpolatorBase};
+
+pub(super) struct Interpolation(Retained<ProtocolObject<dyn MTLFXFrameInterpolator>>);
+
+// SAFETY: A single queue accesses this Metal encoder through a mutex.
+// Metal permits encoding on any thread and the associated scaler and
+// textures remain retained until the queue retires the command.
+unsafe impl Send for Interpolation {}
+
+impl Interpolation {
+    pub(super) fn new(
+        raw: &dyn driver::DynDevice,
+        scaler: &Scaler,
+        input: [u32; 2],
+        output: [u32; 2],
+        format: TextureFormat,
+    ) -> VideoResult<Self> {
+        let d = device(raw)?;
+        let pixel = match format {
+            TextureFormat::Rgba16Float => Pixel::RGBA16Float,
+            TextureFormat::Bgra8Unorm => Pixel::BGRA8Unorm,
+            TextureFormat::Bgra8UnormSrgb => Pixel::BGRA8Unorm_sRGB,
+            TextureFormat::Rgba8Unorm => Pixel::RGBA8Unorm,
+            TextureFormat::Rgba8UnormSrgb => Pixel::RGBA8Unorm_sRGB,
+            _ => return Err(VideoError::InvalidInput),
+        };
+        let temporal: &ProtocolObject<dyn MTLFXFrameInterpolatableScaler> = match scaler {
+            Scaler::Temporal(v) => ProtocolObject::from_ref(&**v),
+            Scaler::Denoised(v) => ProtocolObject::from_ref(&**v),
+            Scaler::Spatial(_) => return Err(VideoError::InvalidInput),
+        };
+        // SAFETY: The factory checked OS version and supportsDevice. The
+        // descriptor matches this device's retained temporal scaler. The
+        // caller validates the five images before recording each frame.
+        unsafe {
+            let desc = Interpolator::new();
+            desc.setScaler(Some(temporal));
+            desc.setInputWidth(input[0] as usize);
+            desc.setInputHeight(input[1] as usize);
+            desc.setOutputWidth(output[0] as usize);
+            desc.setOutputHeight(output[1] as usize);
+            desc.setColorTextureFormat(pixel);
+            desc.setDepthTextureFormat(Pixel::R32Float);
+            desc.setMotionTextureFormat(Pixel::RG16Float);
+            desc.setOutputTextureFormat(Pixel::RGBA16Float);
+            desc.newFrameInterpolatorWithDevice(d).map(Self).ok_or(VideoError::MetalFxSetup)
+        }
+    }
+
+    pub(super) fn encode(
+        &mut self,
+        raw: &mut dyn driver::DynCommandEncoder,
+        guides: &MetalFxMotion,
+        previous: &Texture,
+        current: &Texture,
+        output: &Texture,
+        elapsed: f32,
+        reset: bool,
+    ) -> VideoResult<()> {
+        let encoder = raw.as_any_mut().downcast_mut::<driver::metal::CommandEncoder>().ok_or(VideoError::Backend)?;
+        let buffer = encoder.external_command_buffer().ok_or(VideoError::InvalidInput)?;
+        let [w, h] = [guides.depth.width() as f32, guides.depth.height() as f32];
+        let fx = &self.0;
+        // SAFETY: Both frames are post-tone-map images of the same size
+        // without UI. The commands retain them and the current guides on
+        // this queue. Check native Metal usage before changing encoder state.
+        unsafe {
+            let prev = checked(previous, fx.colorTextureUsage())?;
+            let color = checked(current, fx.colorTextureUsage())?;
+            let depth = checked(&guides.depth, fx.depthTextureUsage())?;
+            let motion = checked(&guides.motion, fx.motionTextureUsage())?;
+            let target = checked(output, fx.outputTextureUsage())?;
+            fx.setPrevColorTexture(Some(prev));
+            fx.setColorTexture(Some(color));
+            fx.setDepthTexture(Some(depth));
+            fx.setMotionTexture(Some(motion));
+            fx.setOutputTexture(Some(target));
+            fx.setMotionVectorScaleX(w);
+            fx.setMotionVectorScaleY(h);
+            fx.setDepthReversed(true);
+            fx.setJitterOffsetX(guides.jitter_pixels[0]);
+            fx.setJitterOffsetY(guides.jitter_pixels[1]);
+            fx.setDeltaTime(elapsed);
+            fx.setNearPlane(guides.near);
+            // Horizon has an infinite reversed projection. Supply a finite
+            // proxy for MetalFX's distance normalization at the sky plane.
+            fx.setFarPlane((guides.near * 1.0e6).max(10_000.));
+            fx.setFieldOfView(guides.vertical_degrees);
+            fx.setAspectRatio(current.width() as f32 / current.height() as f32);
+            fx.setShouldResetHistory(reset);
+            fx.encodeToCommandBuffer(buffer);
+        }
+        Ok(())
+    }
+}

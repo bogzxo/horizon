@@ -225,6 +225,29 @@ fn reconstruct(rays: bool, metal: Option<MetalFxMode>) {
             t.size(),
         )
     };
+    let paired = scaler.as_ref().and_then(|s| {
+        let fx = device.create_metal_fx_interpolator(s, Rgba16Float);
+        if metal == Some(MetalFxMode::Spatial) {
+            assert_eq!(fx.err(), Some(VideoError::InvalidInput));
+            return None;
+        }
+        if !device.metal_fx_support().interpolation {
+            assert_eq!(fx.err(), Some(VideoError::MetalFxUnavailable));
+            return None;
+        }
+        let previous = make(output_size, Rgba16Float, U::COPY_DST | U::TEXTURE_BINDING);
+        let midpoint = make(output_size, Rgba16Float, U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC);
+        let motion = MetalFxMotion {
+            scaler: s.clone(),
+            depth: depth.clone(),
+            motion: motion.clone(),
+            near: 0.05,
+            vertical_degrees: 60.,
+            jitter_pixels: [0., 0.],
+            reset: false,
+        };
+        Some((fx.unwrap(), previous, midpoint, motion))
+    });
     let mut pixels = vec![[0u16; 4]; (w * h) as usize];
     for (i, px) in pixels.iter_mut().enumerate() {
         px[usize::from((i as u32 % w) >= w / 2)] = 0x3c00;
@@ -315,8 +338,20 @@ fn reconstruct(rays: bool, metal: Option<MetalFxMode>) {
         }
         .unwrap();
         assert_eq!(status.result(), None);
+        let mut pair_receipt = None;
+        let mut selected = &output;
+        if let Some((fx, previous, mid, motion)) = &paired {
+            if frame > 1 {
+                let invalid = encoder.interpolate_metal_fx(fx, motion, previous, &output, &output, 0.02, true);
+                assert_eq!(invalid.err(), Some(VideoError::InvalidInput));
+                let status = encoder.interpolate_metal_fx(fx, motion, previous, &output, mid, 0.02, frame == 2);
+                pair_receipt = Some(status.unwrap());
+                selected = mid;
+            }
+            encoder.copy_texture_to_texture(output.as_image_copy(), previous.as_image_copy(), output.size());
+        }
         encoder.copy_texture_to_buffer(
-            TexelCopyTextureInfo { origin: Origin3d { x: 0, y: 540, z: 0 }, ..output.as_image_copy() },
+            TexelCopyTextureInfo { origin: Origin3d { x: 0, y: 540, z: 0 }, ..selected.as_image_copy() },
             TexelCopyBufferInfo {
                 buffer: &readback,
                 layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1920 * 8), rows_per_image: Some(1) },
@@ -325,6 +360,10 @@ fn reconstruct(rays: bool, metal: Option<MetalFxMode>) {
         );
         queue.submit([encoder.finish()]).unwrap();
         assert_eq!(status.result(), Some(Ok(())));
+        if let Some(r) = pair_receipt {
+            assert_eq!(r.result(), Some(Ok(())));
+            eprintln!("Checking interpolation between frames {} and {frame}", frame - 1);
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         readback.map_async(MapMode::Read, .., move |r| tx.send(r).unwrap());
         device.poll(PollType::wait_indefinitely()).unwrap();

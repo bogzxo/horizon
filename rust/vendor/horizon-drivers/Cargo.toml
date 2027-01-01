@@ -276,6 +276,7 @@ features = [
     "MTLDepthStencil",
     "MTLDevice",
     "MTLDrawable",
+    "objc2-core-foundation",
     "MTLEvent",
     "MTLIndirectCommandBuffer",
     "MTLIndirectCommandEncoder",

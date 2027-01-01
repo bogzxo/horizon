@@ -704,6 +704,16 @@ pub struct SurfaceTexture {
     // window resizing.
     drawable: Retained<ProtocolObject<dyn MTLDrawable>>,
     present_with_transaction: bool,
+    minimum_duration: f64,
+}
+
+impl SurfaceTexture {
+    /// Hold the previous drawable for at least this many seconds.
+    /// The duration belongs to one acquisition, never to a future frame.
+    pub fn set_minimum_duration(&mut self, seconds: f64) {
+        debug_assert!(seconds.is_finite() && seconds >= 0.0);
+        self.minimum_duration = seconds;
+    }
 }
 
 impl crate::DynSurfaceTexture for SurfaceTexture {}
@@ -860,14 +870,22 @@ impl crate::Queue for Queue {
 
             // https://developer.apple.com/documentation/quartzcore/cametallayer/1478157-presentswithtransaction?language=objc
             if !texture.present_with_transaction {
-                command_buffer.presentDrawable(&texture.drawable);
+                if texture.minimum_duration > 0.0 {
+                    command_buffer.presentDrawable_afterMinimumDuration(&texture.drawable, texture.minimum_duration);
+                } else {
+                    command_buffer.presentDrawable(&texture.drawable);
+                }
             }
 
             command_buffer.commit();
 
             if texture.present_with_transaction {
                 command_buffer.waitUntilScheduled();
-                texture.drawable.present();
+                if texture.minimum_duration > 0.0 {
+                    texture.drawable.presentAfterMinimumDuration(texture.minimum_duration);
+                } else {
+                    texture.drawable.present();
+                }
             }
         });
         Ok(())

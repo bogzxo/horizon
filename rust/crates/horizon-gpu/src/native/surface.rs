@@ -330,11 +330,27 @@ fn status(ctx: &Context, error: driver::SurfaceError) -> CurrentSurfaceTexture {
 
 impl Queue {
     pub fn present(&self, frame: SurfaceTexture) {
+        self.present_after(frame, Duration::ZERO);
+    }
+
+    /// On Metal the compositor keeps the preceding drawable visible for at
+    /// least this interval. Other drivers use their ordinary present policy.
+    pub fn present_after(&self, frame: SurfaceTexture, _minimum: Duration) {
         let image = &frame.texture.0;
         let Storage::Surface(lease) = &image.storage else { unreachable!() };
         self.0.ctx.check(&image.ctx);
         let mut queue = self.0.state.lock();
         let raw = lease.raw.write().take().expect("an image can be presented only once");
+        #[cfg(target_vendor = "apple")]
+        let raw = {
+            let mut raw = raw;
+            if !_minimum.is_zero()
+                && let Some(drawable) = raw.as_any_mut().downcast_mut::<driver::metal::SurfaceTexture>()
+            {
+                drawable.set_minimum_duration(_minimum.as_secs_f64());
+            }
+            raw
+        };
         // SAFETY: submit transitioned this acquired image to PRESENT on this
         // queue. The exclusive lease prevents recording work after present.
         let result = unsafe { self.0.ctx.queue.present(&*lease.swap.raw, raw, &[]) };
