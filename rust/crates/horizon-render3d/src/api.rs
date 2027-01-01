@@ -956,6 +956,8 @@ pub struct ShadowCulling {
 pub struct RaySettings3D {
     /// Opaque world-space sun occlusion, including offscreen casters.
     pub sun_shadows: bool,
+    /// Trace soft shadows from nearby point and spot lights that cast shadows.
+    pub local_shadows: bool,
     /// Trace nearby occluders in world space instead of relying on visible
     /// depth alone. Requires ambient occlusion on the view.
     pub occlusion: bool,
@@ -979,14 +981,14 @@ pub struct RaySettings3D {
 impl Default for RaySettings3D {
     fn default() -> Self {
         Self {
-            sun_shadows: false, occlusion: false, reflections: false, rtxgi: false, distance: 128., geometry_mib: 192,
+            sun_shadows: false, local_shadows: false, occlusion: false, reflections: false, rtxgi: false, distance: 128., geometry_mib: 192,
             cache_mib: 40, history: 16, scene_scale: 32.,
         }
     }
 }
 
 impl RaySettings3D {
-    pub fn enabled(self) -> bool { self.sun_shadows || self.occlusion || self.reflections || self.rtxgi }
+    pub fn enabled(self) -> bool { self.sun_shadows || self.local_shadows || self.occlusion || self.reflections || self.rtxgi }
     pub fn cache_entries(self) -> u32 {
         let entries = u64::from(self.cache_mib.min(160)) * (1 << 20) / 40;
         if entries < 65536 { 0 } else { 1 << entries.ilog2() }
@@ -1032,6 +1034,7 @@ pub struct RayStats3D {
     pub rebuilds: u64,
     pub refits: u64,
     pub sun_shadows: bool,
+    pub local_shadows: bool,
     /// At least one view wrote occlusion from ray queries this frame.
     pub occlusion: bool,
     pub rtxgi: bool,

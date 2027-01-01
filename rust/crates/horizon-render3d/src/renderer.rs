@@ -2679,12 +2679,12 @@ mod tests {
             /// Its rows are a multiple of 256 bytes as they are.
             fn picture(&self) -> Vec<u8> {
                 let view = self.layers.get(GpuLayer(0)).unwrap();
-                self.read_rgba(view.texture())
+                self.read_pixels(view.texture(), 4)
             }
 
-            fn read_rgba(&self, texture: &horizon_gpu::Texture) -> Vec<u8> {
+            fn read_pixels(&self, texture: &horizon_gpu::Texture, bytes_per_pixel: u32) -> Vec<u8> {
                 let size = texture.size();
-                let row = size.width * 4;
+                let row = size.width * bytes_per_pixel;
                 let bytes = u64::from(row * size.height);
                 let copy = Late::new(&self.render.gpu, "picture read-back", bytes);
                 let mut encoder = self.device.device.create_command_encoder(&Default::default());
@@ -2725,6 +2725,58 @@ mod tests {
             }
         }
 
+        /// Each ray ends at the light. A shadow-only sheet behind a lamp
+        /// must do nothing. Moving it between lamp and floor must block it,
+        /// even when the atlas has no current shadow for the panel.
+        #[test]
+        #[ignore = "needs a native ray query device"]
+        fn local_shadow_rays_stop_at_the_lamp_and_follow_refits() {
+            use horizon_nanite::gpu::{INSTANCE_SHADOW_ONLY, LIGHT_CASTS_SHADOWS, LIGHT_SPOT};
+            let mut rig = Rig::new(2);
+            rig.world.views[0].settings.rays.local_shadows = true;
+            rig.world.views[0].settings.taa = false;
+            let mut lamp = crate::light::tests::lamp(Vec3::Y * 3., Vec3::splat(300.), 8.);
+            lamp.shadow = LIGHT_CASTS_SHADOWS;
+            rig.world.lights.push(lamp);
+            let y = |rig: &mut Rig, height| {
+                let sheet = &mut rig.world.instances[1];
+                sheet.flags = INSTANCE_SHADOW_ONLY;
+                sheet.world = [[1., 0., 0., 0.], [0., 1., 0., height], [0., 0., 1., 0.]];
+                sheet.prev_world = sheet.world;
+                rig.world.moved = vec![1..2];
+            };
+            let reaches = |rig: &Rig| {
+                let bits = rig.read_pixels(&rig.render.targets(0).unwrap().reaching.texture, 8);
+                (90..110).map(|row| (144..176).filter(|&x| bits[(row * 320 + x) * 8] & 1 != 0).count()).sum::<usize>()
+            };
+            y(&mut rig, 4.5);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                rig.draw();
+                let stats = rig.render.stats().rays;
+                if stats.local_shadows || stats.status == crate::RayStatus3D::Unsupported || std::time::Instant::now() >= deadline { break; }
+            }
+            let stats = rig.render.stats().rays;
+            assert!(stats.local_shadows && !stats.sun_shadows && stats.hit_bytes == 0, "{stats:?}");
+            let behind = reaches(&rig);
+            y(&mut rig, 0.7);
+            rig.draw();
+            let between = reaches(&rig);
+            let lamp = &mut rig.world.lights[0];
+            lamp.kind = LIGHT_SPOT;
+            lamp.direction = [0., -1., 0.];
+            lamp.cos_inner = 0.96;
+            lamp.cos_outer = 0.7;
+            y(&mut rig, 5.);
+            rig.draw();
+            let spot = reaches(&rig);
+            eprintln!("Visibility bits on the floor, behind / between / behind spot: {behind} / {between} / {spot}");
+            assert!(behind >= 630 && between <= 10 && spot >= 630, "{:?}", rig.render.stats().rays);
+            rig.world.lights[0].shadow = 0;
+            rig.draw();
+            assert!(!rig.render.stats().rays.local_shadows);
+        }
+
         /// The ceiling only casts shadows. A depth-only estimate cannot see it,
         /// while a traced sample must report it. Removing it must restore
         /// open sky immediately, even after accumulating a dark history.
@@ -2743,7 +2795,7 @@ mod tests {
             let mean = |rig: &Rig| {
                 let texture = rig.render.targets(0).unwrap().occlusion.texture();
                 assert_eq!([texture.width(),texture.height()], [320,200]);
-                let data = rig.read_rgba(texture);
+                let data = rig.read_pixels(texture, 4);
                 let mut total = 0.;
                 for y in 90..110 {
                     for x in 144..176 {

@@ -8,6 +8,8 @@ mod counts;
 mod sorting;
 mod turns;
 pub mod places;
+#[cfg(not(target_arch = "wasm32"))]
+mod ray_lamps;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
 
@@ -40,7 +42,10 @@ pub const BRDF: &str = include_str!("brdf.wgsl");
 /// The answers of fabric, skin and brushed metal. Goes after `BRDF` and in front of `LIGHTING`.
 pub const RESPONSES: &str = include_str!("responses.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
-const TILE_REACH: &str = include_str!("tile_reach.wgsl");
+const TILE_REACH: &str = concat!(
+    include_str!("tile_reach.wgsl"),
+    "\nfn comes_through(i: u32, from_here: Asking) -> bool { return lamp_map_visibility(i,from_here); }\n",
+);
 const HIDDEN: &str = include_str!("hidden.wgsl");
 const TILE_BITS: &str = include_str!("tile_bits.wgsl");
 const TILE_WORK: &str = include_str!("tile_work.wgsl");
@@ -550,6 +555,8 @@ pub struct Light {
     bend: Option<horizon_gpu::ComputePipeline>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) rays: crate::rays::RayWorld,
+    #[cfg(not(target_arch = "wasm32"))]
+    ray_lamps: Late<ray_lamps::Lamps>,
     /// See [`PLAIN`].
     plain: horizon_gpu::RenderPipeline,
     daylight: Late<horizon_gpu::RenderPipeline>,
@@ -618,6 +625,8 @@ impl Light {
             bend: None,
             #[cfg(not(target_arch = "wasm32"))]
             rays: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            ray_lamps: Late::default(),
             plain,
             still,
             daylight: Late::default(),
@@ -647,6 +656,12 @@ impl Light {
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, first: First) {
         let sways = world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
         (self.apart.window, self.apart.any) = (true, first == First::Any);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let wants = gpu.caps.ray_queries && world.views.iter().any(|view| view.settings.rays.local_shadows)
+                && world.lights.iter().any(|light| light.shadow != 0);
+            self.ray_lamps.prepare(first.needs(wants), || ray_lamps::Lamps::new(gpu, self.layouts[BITS].clone()));
+        }
         let Self { atmosphere, swaying, daylight, hair, responses, layouts, .. } = self;
         daylight.prepare(first.needs(crate::trial::DAY_DRAW.get() == 2.0), || lit(gpu, layouts, DAY));
         let plants = || swaying.prepare(first.needs_or_may(sways), || Shadowed::new(gpu, layouts, WITH_PLANTS));
@@ -670,7 +685,7 @@ impl Light {
 
     pub fn is_making(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.rays.indirect.is_making() { return true; }
+        if self.rays.indirect.is_making() || self.ray_lamps.is_making() { return true; }
         self.swaying.is_making() || self.daylight.is_making() || self.hair.is_making() || self.responses.is_making()
     }
 
@@ -895,9 +910,17 @@ impl Light {
             traced.record(ctx, self.rays.sun.as_ref().unwrap(), contact);
             true
         } else { contact };
+        #[cfg(not(target_arch = "wasm32"))]
+        let lamp_flags = [
+            ctx.view.settings.rays.reach().to_bits(),
+            u32::from(self.rays.atlas_casters || self.rays.stats.pending != 0 || self.rays.stats.skipped != 0),
+            0,
+        ];
+        #[cfg(target_arch = "wasm32")]
+        let lamp_flags = [0; 3];
         let inputs = LightingInputs {
             gi, capture, split: split.into(), own_light: own_light.is_some().into(),
-            contact: u32::from(contact) | (u32::from(bend) << 1), ..Default::default()
+            contact: u32::from(contact) | (u32::from(bend) << 1), reserved: lamp_flags
         };
         ctx.give(&view.inputs, bytemuck::bytes_of(&inputs));
         let (mut shadowed, mut plain) = (&self.still, &self.plain);
@@ -933,10 +956,19 @@ impl Light {
             1 => &[],
             _ => &[[LEFT_LAMPS, 1], [LEFT_SUN_SHADOW, 1]],
         };
-        let sorts = crate::trial::SORT_TILES.on() && !counting;
+        #[cfg(not(target_arch = "wasm32"))]
+        let traced_lamps = ray_lamps::Lamps::get(
+            &mut self.ray_lamps, ctx.gpu, &self.layouts[BITS], self.rays.scene.as_ref(),
+            capture == 0 && has_lamps && self.slots.any && ctx.view.settings.rays.local_shadows && !counting && left == 0,
+        );
+        #[cfg(target_arch = "wasm32")]
+        let traced_lamps: Option<(&horizon_gpu::ComputePipeline, &horizon_gpu::BindGroup)> = None;
+        let sorts = crate::trial::SORT_TILES.on() && !counting && traced_lamps.is_none();
         let shaders = if sorts { &[] } else { shaders };
         let mut bits = vec![];
-        if !shaders.is_empty() {
+        if let Some((pipeline, _)) = traced_lamps {
+            bits.push(pipeline);
+        } else if !shaders.is_empty() {
             let wanted: Vec<_> = shaders.iter().map(|[leaves, apart]| [left | leaves, *apart, ctx.scene.finds_plants.into()]).collect();
             bits = self.apart.get(ctx.gpu, &self.layouts[BITS], &wanted);
         }
@@ -958,6 +990,11 @@ impl Light {
             let pass = ctx.encoder.compute("shadow bits");
             pass.set_bind_group(0, &view.bits, &[]);
             pass.set_bind_group(1, &scene.bits_lights, &[]);
+            if let Some((_, scene)) = traced_lamps {
+                pass.set_bind_group(2, scene, &[]);
+                #[cfg(not(target_arch = "wasm32"))]
+                { self.rays.stats.local_shadows = true; }
+            }
             pass.set_bind_group(3, &scene.bits_shadows, &[]);
             for pipeline in bits {
                 pass.set_pipeline(pipeline);

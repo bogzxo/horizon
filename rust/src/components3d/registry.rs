@@ -675,6 +675,7 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
     });
     let world = choice!(world, ambient_occlusion: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, contact_shadows: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
+    let world = choice!(world, ray_local_shadows: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, ray_occlusion: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, ray_shadows: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, upscaling: Upscaling3D {

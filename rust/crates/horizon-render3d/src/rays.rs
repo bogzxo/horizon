@@ -191,6 +191,8 @@ pub(crate) struct RayWorld {
     visible_surfaces: bool,
     specular_uv: bool,
     pub stats: RayStats3D,
+    /// Some shadow casters can only be represented by the atlas.
+    pub atlas_casters: bool,
     pub sun: Option<horizon_gpu::ComputePipeline>,
     meshes: Vec<RayMesh>,
     poses: Vec<RayPose>,
@@ -279,7 +281,8 @@ impl RayWorld {
         let gi = effects().any(|s| s.rtxgi);
         let reflections = world.views.iter().any(|v| v.settings.reflections && v.settings.rays.reflections);
         let occlusion = world.views.iter().any(|v| v.settings.gtao && v.settings.rays.occlusion);
-        let requested = sun || gi || reflections || occlusion;
+        let lamps = effects().any(|s| s.local_shadows) && world.lights.iter().any(|light| light.shadow != 0);
+        let requested = sun || gi || reflections || occlusion || lamps;
         let supported = gpu.caps.ray_queries && requested;
         let mut fallback = None;
         if gi && supported {
@@ -292,7 +295,7 @@ impl RayWorld {
         let largest = effects()
             .filter(|s| {
                 (sun && s.sun_shadows) || (use_cache && s.rtxgi) || (reflections && s.reflections)
-                    || (occlusion && s.occlusion)
+                    || (occlusion && s.occlusion) || (lamps && s.local_shadows)
             })
             .map(|s| s.geometry_mib)
             .max();
@@ -321,6 +324,7 @@ impl RayWorld {
             self.visible_surfaces = use_cache || reflections;
         }
         self.stats = self.geometry(gpu, world, stream, jobs, sun);
+        self.stats.local_shadows = false;
         self.stats.occlusion = false;
         self.stats.reflections = false;
         self.stats.reflection_fallback = None;
@@ -422,23 +426,32 @@ impl RayWorld {
             .map(|e| e.asset.header().source_triangles)
             .sum::<u64>();
         let max = MAX_INSTANCES.min(gpu.device.limits().max_tlas_instance_count as usize);
+        self.atlas_casters = false;
         for (index, inst) in world.instances.iter().enumerate() {
             // Shadow-only objects must never appear in a mirror. A visible
             // non-caster can still reflect and emit radiance.
             let mask = visibility_mask(inst.flags, self.visible_surfaces);
-            if mask == 0
-                || inst.flags & (INSTANCE_SWAYS | INSTANCE_PART | INSTANCE_WHOLE | INSTANCE_LEAVES) != 0
-                || inst.pose != 0
-            {
+            if mask == 0 { continue; }
+            let caster = mask & 1 != 0;
+            if inst.flags & (INSTANCE_SWAYS | INSTANCE_PART | INSTANCE_WHOLE | INSTANCE_LEAVES) != 0 || inst.pose != 0 {
+                self.atlas_casters |= caster;
                 continue;
             }
-            let Some(asset) = stream.drawn_mesh(inst.mesh) else { continue };
-            if asset.header().flags & CLUSTER_SWAYS != 0 || !near(world, inst, &**asset) {
-                continue;
-            }
-            let Some(key) = Key::for_instance(world, inst, asset.header().material_slot_count, self.specular_uv) else {
+            let Some(asset) = stream.drawn_mesh(inst.mesh) else {
+                self.atlas_casters |= caster;
                 continue;
             };
+            if asset.header().flags & CLUSTER_SWAYS != 0 {
+                self.atlas_casters |= caster;
+                continue;
+            }
+            if !near(world, inst, &**asset) { continue; }
+            let slots = asset.header().material_slot_count;
+            let Some(key) = Key::for_instance(world, inst, slots, self.specular_uv) else {
+                self.atlas_casters |= caster;
+                continue;
+            };
+            self.atlas_casters |= caster && key.opaque.iter().map(|bits| bits.count_ones()).sum::<u32>() < slots;
             if self.next_meshes.len() >= max
                 || index >= 1 << 24
                 || asset.header().source_triangles > MAX_TRIANGLES

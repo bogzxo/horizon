@@ -77,7 +77,7 @@ fn shines_on(i: u32, from_here: Asking) -> bool {
 }
 
 /// Whether nothing is in the way of a lamp that shines on a pixel.
-fn comes_through(i: u32, from_here: Asking) -> bool {
+fn lamp_map_visibility(i: u32, from_here: Asking) -> bool {
     let from_light = from_here.position - lights[i].position;
     let normal = lit_side(from_here, from_light);
     if TRIAL_SHORT_ASK != 0u {

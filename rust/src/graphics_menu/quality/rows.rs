@@ -26,6 +26,7 @@ pub(super) enum Row {
     Sun,
     RayReflections,
     RayOcclusion,
+    RayLocal,
     RtxGi,
     Reach,
     Geometry,
@@ -50,7 +51,7 @@ use Row::*;
 pub(super) const SECTIONS: [(&str, &[Row]); 4] = [
     ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog, NisSharpness]),
     ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa, Vibrance, Boost]),
-    ("Ray tracing", &[Sun, RtxGi, RayReflections, RayOcclusion, Reach, Geometry, Cache, History, Cells]),
+    ("Ray tracing", &[Sun, RtxGi, RayLocal, RayReflections, RayOcclusion, Reach, Geometry, Cache, History, Cells]),
     ("Display", &[Reconstruction, Latency, Limit, Generation, Warp, WarpLimit, Denoise, Model]),
 ];
 
@@ -64,7 +65,7 @@ pub(super) const VIEWPORT: [(&str, &[Row]); 4] = [
 pub(super) const METAL_DISPLAY: [(&str, &[Row]); 4] = [
     ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog]),
     ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa]),
-    ("Ray tracing", &[Sun, RayReflections, RayOcclusion, Reach, Geometry]),
+    ("Ray tracing", &[Sun, RayLocal, RayReflections, RayOcclusion, Reach, Geometry]),
     ("Display", &[Reconstruction, Warp, WarpLimit]),
 ];
 
@@ -116,6 +117,7 @@ impl Row {
             Sun => "Ray-traced sun",
             RayReflections => "Ray-traced reflections",
             RayOcclusion => "Ray-traced occlusion",
+            RayLocal => "Ray-traced local shadows",
             RtxGi => "NVIDIA RTXGI",
             Reach => "Ray distance",
             Geometry => "Geometry budget",
@@ -155,6 +157,7 @@ impl Row {
             Bloom => "Spreads highlights around bright lights and emissive surfaces.",
             Aa => "Combines earlier samples to reduce shimmer on fine edges.",
             Sun => "Traces direct sunlight against opaque meshes, including casters outside the camera view.",
+            RayLocal => "Use soft rays for nearby point and spot lights with shadows enabled. The atlas covers moving foliage and distant lights.",
             RayOcclusion => "Shade corners from nearby opaque surfaces even outside the camera view. Uses the ambient occlusion filter.",
             RayReflections => {
                 "Reflects off-screen objects in mirrors and glossy surfaces. Requires Reflections in Lighting."
@@ -220,7 +223,7 @@ impl Row {
             RayOcclusion if current.graphics.ambient_occlusion == Switch3D::Off => {
                 Some("Enable Ambient occlusion in Lighting first.")
             }
-            Sun | RayReflections | RayOcclusion | Reach | Geometry => caps.rays,
+            Sun | RayLocal | RayReflections | RayOcclusion | Reach | Geometry => caps.rays,
             RtxGi | Cache | History | Cells => caps.gi,
             Denoise if caps.ray_reconstruction.is_some() => caps.ray_reconstruction,
             Denoise | Model if !has_dlss => Some("Select DLSS or DLAA under Upscaling first."),
@@ -291,6 +294,7 @@ impl Row {
             Bloom => step(&mut v.bloom, modes, delta),
             Aa => step(&mut v.antialiasing, modes, delta),
             Sun => step(&mut v.ray_shadows, modes, delta),
+            RayLocal => step(&mut v.ray_local_shadows, modes, delta),
             RayOcclusion => step(&mut v.ray_occlusion, modes, delta),
             RayReflections => step(&mut v.ray_reflections, modes, delta),
             RtxGi => step(&mut v.rtxgi, modes, delta),
@@ -538,6 +542,7 @@ impl Row {
             Bloom => on(view.bloom),
             Aa => on(view.taa),
             Sun => on(rays.sun_shadows),
+            RayLocal => on(rays.local_shadows),
             RayOcclusion => on(rays.occlusion && view.gtao),
             RayReflections => on(rays.reflections),
             RtxGi => on(rays.rtxgi),

@@ -116,6 +116,7 @@ impl GraphicsProfiles3D {
             ambient_occlusion,
             contact_shadows,
             ray_shadows,
+            ray_local_shadows,
             ray_occlusion,
             ray_reflections,
             rtxgi,
