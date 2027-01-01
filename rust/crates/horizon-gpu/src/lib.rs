@@ -2,7 +2,7 @@
 //! Only a browser uses WebGPU at run time.
 
 mod models;
-pub use models::{DlssModel, RayModel};
+pub use models::{DlssModel, MetalFxMode, RayModel};
 
 #[cfg(target_arch = "wasm32")]
 pub use wgpu::*;

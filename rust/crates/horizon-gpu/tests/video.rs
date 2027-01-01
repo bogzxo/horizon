@@ -143,21 +143,40 @@ fn camera() -> ReconstructionCamera {
 #[test]
 #[ignore = "native NVIDIA DLSS integration"]
 fn dlss_reconstructs_a_two_color_hdr_frame() {
-    reconstruct(false);
+    reconstruct(false, None);
 }
 
 #[test]
 #[ignore = "native NVIDIA DLSS Ray Reconstruction integration"]
 fn ray_reconstruction_accepts_materials_normals_and_hit_distance() {
-    reconstruct(true);
+    reconstruct(true, None);
 }
 
-fn reconstruct(rays: bool) {
+#[test]
+#[ignore = "native MetalFX integration and capability fallback"]
+fn metalfx_scales_an_hdr_scene_on_the_open_device() {
+    for mode in [MetalFxMode::Spatial, MetalFxMode::Temporal, MetalFxMode::Denoised] {
+        reconstruct(mode == MetalFxMode::Denoised, Some(mode));
+    }
+}
+
+fn reconstruct(rays: bool, metal: Option<MetalFxMode>) {
     use TextureFormat::*;
     use TextureUsages as U;
     let (device, queue) = open();
     let services = device.video_support();
-    if let Err(why) = if rays { services.ray_reconstruction } else { services.dlss } {
+    if let Some(mode) = metal {
+        let support = device.metal_fx_support();
+        eprintln!("MetalFX capability {mode:?} on this GPU {support:?}");
+        assert_eq!(device.create_metal_fx(mode, [0, 720], [1920, 1080]).err(), Some(VideoError::InvalidInput));
+        if !support.has(mode) {
+            assert_eq!(
+                device.create_metal_fx(mode, [1280, 720], [1920, 1080]).err(),
+                Some(VideoError::MetalFxUnavailable)
+            );
+            return;
+        }
+    } else if let Err(why) = if rays { services.ray_reconstruction } else { services.dlss } {
         eprintln!("DLSS unavailable: {why}");
         assert!(
             rays && !std::env::var_os("HORIZON_STREAMLINE")
@@ -171,12 +190,17 @@ fn reconstruct(rays: bool) {
     }
     let mode = DlssMode::Quality;
     let output_size = [1920, 1080];
-    let [w, h] =
-        if rays { device.dlss_rr_input_size(mode, output_size) } else { device.dlss_input_size(mode, output_size) }
-            .unwrap();
+    let [w, h] = if metal.is_some() {
+        [1280, 720]
+    } else if rays {
+        device.dlss_rr_input_size(mode, output_size).unwrap()
+    } else {
+        device.dlss_input_size(mode, output_size).unwrap()
+    };
+    let scaler = metal.map(|kind| device.create_metal_fx(kind, [w, h], output_size).unwrap());
     let make = |[width, height]: [u32; 2], format, usage| {
         device.create_texture(&TextureDescriptor {
-            label: Some("DLSS proof"),
+            label: Some("Reconstruction proof"),
             size: Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
@@ -191,7 +215,8 @@ fn reconstruct(rays: bool) {
     let color = make([w, h], Rgba16Float, source);
     let depth = make([w, h], R32Float, source);
     let motion = make([w, h], Rg16Float, source);
-    let output = make(output_size, Rgba16Float, U::STORAGE_BINDING | U::COPY_SRC | U::TEXTURE_BINDING);
+    let output =
+        make(output_size, Rgba16Float, U::STORAGE_BINDING | U::COPY_SRC | U::TEXTURE_BINDING | U::RENDER_ATTACHMENT);
     let upload = |t: &Texture, bytes: &[u8], stride: u32| {
         queue.write_texture(
             t.as_image_copy(),
@@ -208,6 +233,11 @@ fn reconstruct(rays: bool) {
     upload(&color, bytemuck::cast_slice(&pixels), w * 8);
     upload(&depth, bytemuck::cast_slice(&vec![0.25f32; (w * h) as usize]), w * 4);
     upload(&motion, &vec![0; (w * h * 4) as usize], w * 4);
+    let roughness = (metal == Some(MetalFxMode::Denoised)).then(|| {
+        let t = make([w, h], R16Float, source);
+        upload(&t, bytemuck::cast_slice(&vec![0x3800u16; (w * h) as usize]), w * 2);
+        t
+    });
     let guides = rays.then(|| {
         let diffuse = make([w, h], Rgba16Float, source);
         let specular = make([w, h], Rgba16Float, source);
@@ -222,7 +252,7 @@ fn reconstruct(rays: bool) {
         [diffuse, specular, normal, distance]
     });
     let readback = device.create_buffer(&BufferDescriptor {
-        label: Some("DLSS output"),
+        label: Some("Reconstruction output"),
         size: 1920 * 8,
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
@@ -241,7 +271,33 @@ fn reconstruct(rays: bool) {
             output: &output,
             for_generation: false,
         };
-        let status = if let Some([diffuse, specular, normal, distance]) = &guides {
+        let status = if let Some(s) = &scaler {
+            let temporal = (metal != Some(MetalFxMode::Spatial)).then(|| MetalFxTemporal {
+                depth: &depth,
+                motion: &motion,
+                jitter_pixels: [0., 0.],
+                reset: frame == 1,
+                denoise: guides.as_ref().map(|[diffuse, specular, normal, distance]| {
+                    (
+                        RayGuides {
+                            diffuse_albedo: diffuse,
+                            specular_albedo: specular,
+                            normal_roughness: normal,
+                            specular_hit_distance: distance,
+                        },
+                        roughness.as_ref().unwrap(),
+                    )
+                }),
+            });
+            let empty = device.create_command_encoder(&Default::default()).finish();
+            assert_eq!(
+                encoder
+                    .metal_fx(s, MetalFxFrame { color: &output, output: &output, temporal: None }, empty)
+                    .unwrap_err(),
+                VideoError::InvalidInput
+            );
+            encoder.metal_fx(s, MetalFxFrame { color: &color, output: &output, temporal }, fallback)
+        } else if let Some([diffuse, specular, normal, distance]) = &guides {
             let packet = |hit| RayGuides {
                 diffuse_albedo: diffuse,
                 specular_albedo: specular,
@@ -285,8 +341,10 @@ fn reconstruct(rays: bool) {
             })
             .count();
         eprintln!(
-            "DLSS {w}x{h} to 1920x1080, frame {frame}: {correct}/1920 red or green, samples {:x?} {:x?}",
-            px[400], px[1520]
+            "{} {w}x{h} to 1920x1080, frame {frame}: {correct}/1920 red or green, samples {:x?} {:x?}",
+            metal.map_or_else(|| "DLSS".to_string(), |m| format!("MetalFX {m:?}")),
+            px[400],
+            px[1520]
         );
         assert!(correct > 1880);
     }

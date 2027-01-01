@@ -679,6 +679,12 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
     let world = choice!(world, upscaling: Upscaling3D {
         "auto" = Auto, "native" = Native, "dlaa" = Dlaa, "dlss_quality" = DlssQuality, "dlss_balanced" = DlssBalanced,
         "dlss_performance" = DlssPerformance, "dlss_ultra_performance" = DlssUltraPerformance,
+        "metalfx_quality" = MetalFxQuality,
+        "metalfx_performance" = MetalFxPerformance,
+        "metalfx_denoised" = MetalFxDenoised,
+        "metalfx_denoised_performance" = MetalFxDenoisedPerformance,
+        "metalfx_spatial" = MetalFxSpatial,
+        "metalfx_spatial_performance" = MetalFxSpatialPerformance,
     });
     use crate::render3d::{DlssModel as S, RayModel as R};
     // SDK model numbers are sparse and cannot index a dense document choice.

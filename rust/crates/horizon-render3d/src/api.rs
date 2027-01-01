@@ -490,6 +490,9 @@ pub enum Reconstruction3D {
     #[default]
     Native,
     Dlss(DlssQuality),
+    /// Apple's spatial scaler follows Horizon TAA. The temporal scalers
+    /// instead consume raw HDR color, reversed depth and motion directly.
+    MetalFx(MetalFxMode, MetalFxQuality),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -502,7 +505,16 @@ pub enum DlssQuality {
     UltraPerformance,
 }
 
-pub use horizon_gpu::{DlssModel, RayModel};
+pub use horizon_gpu::{DlssModel, MetalFxMode, RayModel};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MetalFxQuality {
+    /// Render at two thirds of the output width and height.
+    #[default]
+    Quality,
+    /// Render at one half of the output width and height.
+    Performance,
+}
 
 /// Model choices for a DLSS view. The default follows the installed driver.
 /// Ray Reconstruction replaces the scaling pass and needs noisy lighting,

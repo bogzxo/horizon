@@ -19,6 +19,7 @@ fn window() -> GraphicsWindow3D {
         frame_warp: None,
         generation: None,
         extra: 3,
+        ..Default::default()
     });
     w.open();
     w
@@ -262,4 +263,34 @@ fn model_choices_follow_the_effective_reconstruction_without_overwriting_inherit
     assert_eq!(view.dlss.model, DlssModel::J);
     w.support.ray_reconstruction = Some("No RR");
     assert_eq!(w.disabled(Row::Denoise), Some("No RR"));
+}
+
+#[test]
+fn metal_hides_unsupported_providers_and_uses_the_selected_algorithm() {
+    use crate::render3d::{MetalFxMode as M, MetalFxQuality as Q, Reconstruction3D as R, Settings3D};
+    let mut w = window();
+    w.support = Support { backend: "Metal".into(), metal_fx_spatial: true, ..Default::default() };
+    w.section(3);
+    assert!(!w.rows().contains(&Row::Latency));
+    assert!(!w.rows().contains(&Row::Model));
+    w.change(Target::Row(0, -1), -1);
+    let mut view = Settings3D::default();
+    w.preview().current().graphics.upscaling.apply(&mut view);
+    assert_eq!(view.reconstruction, R::MetalFx(M::Spatial, Q::Performance));
+    assert!(w.disabled(Row::Aa).is_some());
+    w.change(Target::Row(0, -1), -1);
+    assert_eq!(w.preview().current().graphics.upscaling, Upscaling3D::MetalFxSpatial);
+    w.change(Target::Row(0, -1), -1);
+    assert_eq!(w.preview().current().graphics.upscaling, Upscaling3D::Native);
+    w.editor = true;
+    w.support.metal_fx_temporal = true;
+    w.support.metal_fx_denoised = true;
+    assert!(w.rows().contains(&Row::ViewWarp));
+    for mode in [M::Temporal, M::Denoised, M::Spatial] {
+        for quality in [Q::Quality, Q::Performance] {
+            w.change(Target::Row(0, 1), 1);
+            w.preview().current().graphics.upscaling.apply(&mut view);
+            assert_eq!(view.reconstruction, R::MetalFx(mode, quality));
+        }
+    }
 }

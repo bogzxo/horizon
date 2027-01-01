@@ -507,7 +507,7 @@ impl Passes {
             Lighting => {
                 self.light.lighting(ctx);
                 #[cfg(not(target_arch = "wasm32"))]
-                if ctx.targets.resolution.dlss.ray_reconstruction {
+                if ctx.targets.resolution.guided() {
                     self.post.capture_guides(ctx, &self.light.table);
                 }
             }

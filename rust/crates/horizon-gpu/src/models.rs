@@ -1,6 +1,14 @@
 //! Model preferences can be serialized and loaded on every host, even if the
 //! native runtime used to create the project is unavailable.
 
+/// Apple scaling algorithm. A requested mode can be authored on any host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetalFxMode {
+    Spatial,
+    Temporal,
+    Denoised,
+}
+
 /// NVIDIA Super Resolution and DLAA model preference. Automatic keeps the
 /// driver's choice for each quality mode. Other values are requests, not a
 /// guarantee that the installed plugin loaded a particular model.

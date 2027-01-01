@@ -99,6 +99,10 @@ pub enum VideoError {
     Location,
     #[error("another device owns the Streamline runtime")]
     Busy,
+    #[error("MetalFX is unavailable on this device or system")]
+    MetalFxUnavailable,
+    #[error("MetalFX declined the requested image formats or scaling ratio")]
+    MetalFxSetup,
     #[error("unsupported graphics backend")]
     Backend,
     #[error("NVIDIA integration unavailable on this adapter")]
@@ -352,6 +356,10 @@ impl Device {
 
 #[cfg(horizon_streamline)]
 mod streamline;
+#[cfg(target_vendor = "apple")]
+mod metal;
+mod metal_fx;
+pub use metal_fx::*;
 mod warp;
 pub(super) use warp::WarpDispatch;
 pub use warp::{FrameWarp, WarpInputs};

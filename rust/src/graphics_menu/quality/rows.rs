@@ -57,6 +57,27 @@ pub(super) const VIEWPORT: [(&str, &[Row]); 4] = [
     ("Camera", &[Reconstruction, Scale, Aa, ViewWarp, WarpLimit, Denoise, Model]),
 ];
 
+pub(super) const METAL_DISPLAY: [(&str, &[Row]); 4] = [
+    SECTIONS[0],
+    SECTIONS[1],
+    ("Ray tracing", &[Sun, RayReflections, Reach, Geometry]),
+    ("Display", &[Reconstruction, Warp, WarpLimit]),
+];
+
+pub(super) const METAL_VIEWPORT: [(&str, &[Row]); 4] =
+    [VIEWPORT[0], VIEWPORT[1], METAL_DISPLAY[2], ("Camera", &[Reconstruction, Scale, Aa, ViewWarp, WarpLimit])];
+
+fn supported(value: Upscaling3D, caps: &Support) -> bool {
+    use Upscaling3D::*;
+    match value {
+        Auto | Native => true,
+        MetalFxSpatial | MetalFxSpatialPerformance => caps.metal_fx_spatial,
+        MetalFxQuality | MetalFxPerformance => caps.metal_fx_temporal,
+        MetalFxDenoised | MetalFxDenoisedPerformance => caps.metal_fx_denoised,
+        _ => caps.dlss.is_none(),
+    }
+}
+
 pub(super) fn step<T: Copy + PartialEq>(value: &mut T, choices: &[(T, &'static str)], delta: i32) -> &'static str {
     let at = choices.iter().position(|&(v, _)| v == *value);
     if delta == 0 {
@@ -156,10 +177,14 @@ impl Row {
 
     pub(super) fn disabled(self, caps: &Support, current: &Preset3D) -> Option<&'static str> {
         use Upscaling3D::*;
-        let has_dlss = caps.dlss.is_none() && !matches!(current.graphics.upscaling, Auto | Native);
+        let mode = current.graphics.upscaling;
+        let has_dlss = caps.dlss.is_none() && mode.uses_dlss();
         match self {
             Scale | Aa if has_dlss => {
                 Some("DLSS controls render scale and anti-aliasing. Choose Native under Upscaling to adjust them.")
+            }
+            Scale | Aa if !matches!(mode, Auto | Native) && supported(mode, caps) => {
+                Some("MetalFX controls render scale and anti-aliasing. Select Native to adjust them.")
             }
             RayReflections if current.graphics.reflections == Switch3D::Off => {
                 Some("Enable Reflections in Lighting first.")
@@ -288,10 +313,25 @@ impl Row {
                     (DlssBalanced, "DLSS Balanced"),
                     (DlssPerformance, "DLSS Performance"),
                     (DlssUltraPerformance, "DLSS Ultra Perf."),
+                    (MetalFxQuality, "MetalFX Quality"),
+                    (MetalFxPerformance, "MetalFX Perf."),
+                    (MetalFxDenoised, "Denoise Quality"),
+                    (MetalFxDenoisedPerformance, "Denoise Perf."),
+                    (MetalFxSpatial, "Spatial Quality"),
+                    (MetalFxSpatialPerformance, "Spatial Perf."),
                 ];
-                let available = if caps.dlss.is_some() && delta != 0 { &choices[..2] } else { &choices };
-                let label = step(&mut v.upscaling, available, delta);
-                if delta != 0 && matches!(v.upscaling, Auto | Native) && preset.extra_frames.is_some_and(|f| f != 0) {
+                // A project can carry a choice made on a different system.
+                // Show its name, but only step through available choices.
+                let mut available = choices;
+                let mut len = 0;
+                for entry in choices {
+                    if delta == 0 || supported(entry.0, caps) {
+                        available[len] = entry;
+                        len += 1;
+                    }
+                }
+                let label = step(&mut v.upscaling, &available[..len], delta);
+                if delta != 0 && !v.upscaling.uses_dlss() && preset.extra_frames.is_some_and(|f| f != 0) {
                     preset.extra_frames = Some(0);
                 }
                 label
@@ -430,8 +470,9 @@ impl Row {
                 Reconstruction3D::Native => "Native".into(),
                 Reconstruction3D::Dlss(DlssQuality::Dlaa) => "DLAA".into(),
                 Reconstruction3D::Dlss(_) => "DLSS".into(),
+                Reconstruction3D::MetalFx(mode, _) => format!("MetalFX {mode:?}"),
             },
-            Denoise => on(view.dlss.ray_reconstruction && view.reconstruction != Reconstruction3D::Native),
+            Denoise => on(view.dlss.ray_reconstruction && matches!(view.reconstruction, Reconstruction3D::Dlss(_))),
             Model | Latency | Limit | Generation | ViewWarp | Warp | WarpLimit => return None,
         };
         Some(format!("Auto  /  {value}"))

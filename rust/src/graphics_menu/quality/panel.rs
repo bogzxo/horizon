@@ -371,6 +371,7 @@ impl GraphicsWindow3D {
                 );
                 if disabled {
                     let reason = match row {
+                        Row::Scale | Row::Aa if self.support.backend == "Metal" => "Set by MetalFX",
                         Row::Scale | Row::Aa => "Set by DLSS",
                         Row::Denoise | Row::Model
                             if self.support.dlss.is_none()
@@ -415,6 +416,25 @@ impl GraphicsWindow3D {
                 let row = self.rows()[i];
                 if let Some(why) = self.disabled(row) {
                     return (why, WARNING);
+                }
+                if row == Row::Reconstruction && self.support.backend == "Metal" {
+                    use crate::components3d::Upscaling3D::*;
+                    let label = match self.preview.current().graphics.upscaling {
+                        MetalFxSpatial | MetalFxSpatialPerformance => {
+                            "MetalFX scales the scene after Horizon anti-aliasing. The HUD stays sharp."
+                        }
+                        MetalFxDenoised | MetalFxDenoisedPerformance => {
+                            "MetalFX uses surface data and ray distances to reconstruct light and reflections."
+                        }
+                        _ if self.support.metal_fx_temporal => {
+                            "MetalFX uses motion and depth to reconstruct detail. Performance renders half the width and height."
+                        }
+                        _ if self.support.metal_fx_spatial => {
+                            "This device supports spatial scaling. Choose Spatial Quality or Spatial Perf."
+                        }
+                        _ => "MetalFX is unavailable on this device. Use Native and adjust render scale.",
+                    };
+                    return (label, SOFT);
                 }
                 if row == Row::Reconstruction
                     && let Some(why) = self.support.dlss
@@ -500,6 +520,9 @@ impl GraphicsWindow3D {
             Reconstruction3D::Dlss(_) if r.ray_reconstruction => "DLSS RR",
             Reconstruction3D::Dlss(DlssQuality::Dlaa) => "DLAA",
             Reconstruction3D::Dlss(_) => "DLSS",
+            Reconstruction3D::MetalFx(crate::render3d::MetalFxMode::Spatial, _) => "MetalFX Spatial",
+            Reconstruction3D::MetalFx(crate::render3d::MetalFxMode::Denoised, _) => "MetalFX Denoise",
+            Reconstruction3D::MetalFx(_, _) => "MetalFX",
         };
         let mut info = format!("{provider}   /   {w} x {h}");
         if r.output != r.rendered {

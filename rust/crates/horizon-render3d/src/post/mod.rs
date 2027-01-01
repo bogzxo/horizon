@@ -576,12 +576,12 @@ impl Post {
         // The native resolver can redo a sample against an older history
         // image. A provider already consumed that sample, so a retry uses
         // the newly rendered (stationary) motion without a camera cut.
-        if ctx.targets.resolution.mode == crate::Reconstruction3D::Native {
+        if ctx.targets.resolution.native_taa() {
             self.views[ctx.view_index].keep_motion(ctx);
         }
         let Some((view, images, groups)) = self.ready(ctx) else { return };
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(reconstruct) = &images.reconstruct {
+        if !ctx.targets.resolution.native_taa() && let Some(reconstruct) = &images.reconstruct {
             reconstruct.record(ctx, !view.went_on || view.cuts);
             let view = &mut self.views[ctx.view_index];
             (view.newest,view.resolved)=(0,Some(ctx.frame));
@@ -592,6 +592,10 @@ impl Post {
         let Some(group) = groups.resolve.get(written) else { return self.keep(ctx) };
         self.run(ctx.encoder.compute("TAA"), RESOLVE, group, ctx.targets.size);
         ctx.targets.last = images.history.as_ref().map(|h| (ctx.frame, h[written].view.clone()));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(reconstruct), Some(history)) = (&images.reconstruct, &images.history) {
+            reconstruct.after_taa(ctx, history, written);
+        }
         let view = &mut self.views[ctx.view_index];
         (view.newest, view.resolved) = (written, Some(ctx.frame));
     }
@@ -669,9 +673,6 @@ impl Images {
     fn new(gpu: &Gpu, targets:&crate::resources::ViewResources, settings: [bool; 3], sampler:&horizon_gpu::Sampler) -> Self {
         let resolution=targets.resolution;
         let size=targets.size;
-        let native=resolution.mode==crate::Reconstruction3D::Native;
-        #[cfg(not(target_arch = "wasm32"))]
-        let reconstruct=(!native).then(|| Box::new(reconstruct::Reconstruct::new(gpu,targets,sampler)));
         #[cfg(target_arch = "wasm32")]
         let _=sampler;
         let [gtao, taa, bloom] = settings;
@@ -683,7 +684,10 @@ impl Images {
             kept: [(); 2].map(|_| target("GTAO over the frames", half, KEPT_FORMAT)),
             whole: target("occlusion", size, CLOSED_FORMAT),
         });
-        let history = (taa && native).then(|| [(); 2].map(|_| target("TAA history", size, HDR_FORMAT)));
+        let history = (taa && resolution.native_taa()).then(|| [(); 2].map(|_| target("TAA history", size, HDR_FORMAT)));
+        #[cfg(not(target_arch = "wasm32"))]
+        let reconstruct = (resolution.mode != crate::Reconstruction3D::Native)
+            .then(|| Box::new(reconstruct::Reconstruct::new(gpu, targets, sampler, history.as_ref())));
         let first = resolution.output.map(|v| (v / 2).max(1));
         let levels = if bloom { BLOOM_LEVELS.min(first[0].max(first[1]).ilog2() + 1) } else { 0 };
         let pyramid = |label: &str, levels: u32| -> Vec<horizon_gpu::TextureView> {
@@ -709,7 +713,7 @@ impl Images {
     /// The history at this place.
     fn picture(&self, at: usize) -> Option<&horizon_gpu::TextureView> {
         #[cfg(not(target_arch = "wasm32"))]
-        if at == 0 && let Some(r) = &self.reconstruct {return Some(&r.output.view);}
+        if at < 2 && let Some(r) = &self.reconstruct {return Some(&r.output.view);}
         Some(&self.history.as_ref()?.get(at)?.view)
     }
     /// The glow of all sizes together.

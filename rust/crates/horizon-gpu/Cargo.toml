@@ -30,6 +30,9 @@ horizon-drivers = { path = "../../vendor/horizon-drivers", features = ["dx12", "
 horizon-drivers = { path = "../../vendor/horizon-drivers", features = ["vulkan"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6.5"
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLCommandBuffer", "MTLDevice", "MTLPixelFormat", "MTLTexture"] }
+objc2-metal-fx = { version = "0.3.2", default-features = false, features = ["std", "MTLFXSpatialScaler", "MTLFXTemporalScaler", "MTLFXTemporalDenoisedScaler", "MTLFXFrameInterpolator"] }
 horizon-drivers = { path = "../../vendor/horizon-drivers", features = ["metal"] }
 
 [build-dependencies]

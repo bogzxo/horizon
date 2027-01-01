@@ -491,11 +491,21 @@ pub enum Upscaling3D {
     DlssBalanced,
     DlssPerformance,
     DlssUltraPerformance,
+    MetalFxQuality,
+    MetalFxPerformance,
+    MetalFxDenoised,
+    MetalFxDenoisedPerformance,
+    MetalFxSpatial,
+    MetalFxSpatialPerformance,
 }
 
 impl Upscaling3D {
+    pub fn uses_dlss(self) -> bool {
+        matches!(self,Self::Dlaa | Self::DlssQuality | Self::DlssBalanced | Self::DlssPerformance | Self::DlssUltraPerformance)
+    }
+
     pub fn apply(self, settings: &mut Settings3D) {
-        use crate::render3d::{DlssQuality as Q, Reconstruction3D as R};
+        use crate::render3d::{DlssQuality as Q, MetalFxMode as M, MetalFxQuality as F, Reconstruction3D as R};
         settings.reconstruction = match self {
             Self::Auto => return,
             Self::Native => R::Native,
@@ -504,6 +514,12 @@ impl Upscaling3D {
             Self::DlssBalanced => R::Dlss(Q::Balanced),
             Self::DlssPerformance => R::Dlss(Q::Performance),
             Self::DlssUltraPerformance => R::Dlss(Q::UltraPerformance),
+            Self::MetalFxQuality => R::MetalFx(M::Temporal, F::Quality),
+            Self::MetalFxPerformance => R::MetalFx(M::Temporal, F::Performance),
+            Self::MetalFxDenoised => R::MetalFx(M::Denoised, F::Quality),
+            Self::MetalFxDenoisedPerformance => R::MetalFx(M::Denoised, F::Performance),
+            Self::MetalFxSpatial => R::MetalFx(M::Spatial, F::Quality),
+            Self::MetalFxSpatialPerformance => R::MetalFx(M::Spatial, F::Performance),
         };
     }
 }

@@ -1,7 +1,7 @@
 //! Keep the provider's exact (sometimes odd) dimensions all the way from
 //! visibility and picking through reconstruction to the final display layer.
 use crate::{
-    DlssOptions3D, Reconstruction3D, ReconstructionStats, View3D,
+    DlssOptions3D, MetalFxMode, MetalFxQuality, Reconstruction3D, ReconstructionStats, View3D,
     resources::{Gpu, ViewResources},
     view,
 };
@@ -15,6 +15,14 @@ pub(crate) struct Resolution {
 }
 
 impl Resolution {
+    pub fn guided(self) -> bool {
+        self.dlss.ray_reconstruction || matches!(self.mode, Reconstruction3D::MetalFx(MetalFxMode::Denoised, _))
+    }
+
+    pub fn native_taa(self) -> bool {
+        matches!(self.mode, Reconstruction3D::Native | Reconstruction3D::MetalFx(MetalFxMode::Spatial, _))
+    }
+
     pub fn native(size: [u32; 2]) -> Self {
         Self { rendered: size, output: size, mode: Reconstruction3D::Native, dlss: DlssOptions3D::default() }
     }
@@ -62,10 +70,10 @@ impl Choice {
             output: view.extent,
             fallback: view::render_size(view),
             lit: view.debug.is_lit(),
-            dlss: if view.settings.reconstruction == Reconstruction3D::Native {
-                DlssOptions3D::default()
-            } else {
+            dlss: if matches!(view.settings.reconstruction, Reconstruction3D::Dlss(_)) {
                 view.settings.dlss
+            } else {
+                DlssOptions3D::default()
             },
         };
         if self.request == Some(request) {
@@ -85,7 +93,13 @@ impl Choice {
                     Err(why) if self.dlss.ray_reconstruction => {
                         self.regular_dlss(gpu, request, why);
                     }
-                    Err(why) => self.disable(request, why.to_string()),
+                    Err(why) => {
+                        if let Reconstruction3D::MetalFx(mode, quality) = self.mode {
+                            self.metal_fx(gpu, request, mode, quality, Some(why));
+                        } else {
+                            self.disable(request, why.to_string());
+                        }
+                    }
                 }
             }
             let _ = last;
@@ -109,6 +123,7 @@ impl Choice {
         #[cfg(not(target_arch = "wasm32"))]
         match request.mode {
             Reconstruction3D::Native => (),
+            Reconstruction3D::MetalFx(mode, quality) => self.metal_fx(gpu, request, mode, quality, None),
             Reconstruction3D::Dlss(q) if request.dlss.ray_reconstruction => {
                 match gpu.device.dlss_rr_input_size(q.mode(), request.output) {
                     Ok(size) => self.enable(request, size, true),
@@ -147,6 +162,30 @@ impl Choice {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn metal_fx(
+        &mut self,
+        gpu: &Gpu,
+        request: Request,
+        mode: MetalFxMode,
+        quality: MetalFxQuality,
+        failure: Option<horizon_gpu::VideoError>,
+    ) {
+        let support = gpu.device.metal_fx_support();
+        let Some(chosen) = choose_metal_fx(support, mode, failure.is_some()) else {
+            return self.disable(request, failure.unwrap_or(horizon_gpu::VideoError::MetalFxUnavailable).to_string());
+        };
+        if request.mode != Reconstruction3D::MetalFx(chosen, quality) {
+            let reason = failure.unwrap_or(horizon_gpu::VideoError::MetalFxUnavailable);
+            self.stats.fallback = Some(format!("{mode:?} failed ({reason}). Using MetalFX {chosen:?}.").into());
+        }
+        self.enable(
+            Request { mode: Reconstruction3D::MetalFx(chosen, quality), ..request },
+            metal_input(quality, request.output),
+            false,
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn regular_dlss(&mut self, gpu: &Gpu, request: Request, why: horizon_gpu::VideoError) {
         let Reconstruction3D::Dlss(q) = request.mode else { return };
         match gpu.device.dlss_input_size(q.mode(), request.output) {
@@ -170,5 +209,43 @@ impl Choice {
             fallback: Some(reason),
             ..Default::default()
         };
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn metal_input(quality: MetalFxQuality, output: [u32; 2]) -> [u32; 2] {
+    output.map(|n| match quality {
+        MetalFxQuality::Quality => n - n / 3,
+        MetalFxQuality::Performance => n.div_ceil(2),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn choose_metal_fx(support: horizon_gpu::MetalFxSupport, mode: MetalFxMode, failed: bool) -> Option<MetalFxMode> {
+    use MetalFxMode::*;
+    [Denoised, Temporal, Spatial]
+        .into_iter()
+        .skip_while(|m| *m != mode)
+        .skip(usize::from(failed))
+        .find(|&m| support.has(m))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use MetalFxMode::*;
+    #[test]
+    fn metal_preserves_odd_extents_and_respects_fallback_order() {
+        let mut support = horizon_gpu::MetalFxSupport { spatial: true, ..Default::default() };
+        assert_eq!(choose_metal_fx(support, Denoised, false), Some(Spatial));
+        assert_eq!(choose_metal_fx(support, Spatial, true), None);
+        support.temporal = true;
+        support.denoised = true;
+        assert_eq!(choose_metal_fx(support, Denoised, true), Some(Temporal));
+        assert_eq!(choose_metal_fx(support, Temporal, true), Some(Spatial));
+        assert_eq!(choose_metal_fx(support, Spatial, false), Some(Spatial));
+        assert_eq!(metal_input(MetalFxQuality::Quality, [1920, 1080]), [1280, 720]);
+        assert_eq!(metal_input(MetalFxQuality::Performance, [1365, 767]), [683, 384]);
+        assert_eq!(metal_input(MetalFxQuality::Quality, [1, 2]), [1, 2]);
     }
 }

@@ -155,6 +155,17 @@ impl Encoder<'_> {
 }
 
 impl super::CommandEncoder {
+    /// End encoder types that survive a copy or an acceleration-structure build
+    /// before a framework such as MetalFX opens its own encoder on this buffer.
+    pub fn external_command_buffer(&mut self) -> Option<&ProtocolObject<dyn MTLCommandBuffer>> {
+        self.leave_blit();
+        self.leave_acceleration_structure_builder();
+        if self.state.render.is_some() || self.state.compute.is_some() {
+            return None;
+        }
+        self.raw_command_buffer()
+    }
+
     pub fn raw_command_buffer(&self) -> Option<&ProtocolObject<dyn MTLCommandBuffer>> {
         self.raw_cmd_buf.as_deref()
     }

@@ -11,6 +11,11 @@ pub struct GraphicsSupport3D {
     pub rays: Option<&'static str>,
     pub gi: Option<&'static str>,
     pub dlss: Option<&'static str>,
+    pub metal_fx_spatial: bool,
+    pub metal_fx_temporal: bool,
+    pub metal_fx_denoised: bool,
+    /// Hardware capability only. Interpolation needs a gameplay surface.
+    pub metal_fx_interpolation: bool,
     pub ray_reconstruction: Option<&'static str>,
     pub reflex: Option<&'static str>,
     pub camera: Option<&'static str>,
@@ -28,6 +33,10 @@ impl Default for GraphicsSupport3D {
             rays: wait,
             gi: wait,
             dlss: wait,
+            metal_fx_spatial: false,
+            metal_fx_temporal: false,
+            metal_fx_denoised: false,
+            metal_fx_interpolation: false,
             ray_reconstruction: wait,
             reflex: wait,
             camera: wait,
@@ -76,6 +85,7 @@ impl GraphicsSupport3D {
             }
             let device = &gpu.device;
             let services = device.video_support();
+            let fx = device.metal_fx_support();
             let generation = services.frame_generation.err().map(why);
             let extra = if generation.is_some() {
                 0
@@ -89,6 +99,10 @@ impl GraphicsSupport3D {
                     .then_some("Hardware ray queries are unavailable on this device."),
                 gi: device.rtxgi_support().err(),
                 dlss: services.dlss.err().map(why),
+                metal_fx_spatial: fx.spatial,
+                metal_fx_temporal: fx.temporal,
+                metal_fx_denoised: fx.denoised,
+                metal_fx_interpolation: fx.interpolation,
                 ray_reconstruction: services.ray_reconstruction.err().map(why),
                 reflex: services.reflex.err().map(why),
                 camera: services.reflex_camera.err().map(why),
@@ -106,6 +120,10 @@ impl GraphicsSupport3D {
                 rays: why,
                 gi: why,
                 dlss: why,
+                metal_fx_spatial: false,
+                metal_fx_temporal: false,
+                metal_fx_denoised: false,
+                metal_fx_interpolation: false,
                 ray_reconstruction: why,
                 reflex: why,
                 camera: why,

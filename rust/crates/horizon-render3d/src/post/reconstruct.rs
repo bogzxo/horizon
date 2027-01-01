@@ -1,17 +1,23 @@
 //! The provider sees native-resolution motion and reversed depth. All
 //! post-lens work, including UI composition, sees the output resolution.
 use super::*;
-use crate::{Reconstruction3D, resources::ViewResources, view::view_projection};
+use crate::{MetalFxMode, Reconstruction3D, resources::ViewResources, view::view_projection};
 use glam::{Mat4, Vec2, Vec3};
 use horizon_gpu::{self as gpu, ReconstructionCamera, TextureFormat as F};
 
 pub(super) struct Reconstruct {
+    pub output: Target,
+    temporal: Option<Box<Temporal>>,
+    spatial: Option<Box<[Draw; 2]>>,
+    scaler: Option<gpu::VideoResult<gpu::MetalFxScaler>>,
+    guides: Option<Box<Guides>>,
+}
+
+struct Temporal {
     depth: Target,
     motion: Target,
-    pub output: Target,
     inputs: Draw,
     fallback: Draw,
-    guides: Option<Box<Guides>>,
 }
 
 /// Kept only while the active view uses neural ray reconstruction.
@@ -22,6 +28,7 @@ struct Guides {
     diffuse: Target,
     specular: Target,
     surface: Target,
+    roughness: Option<Target>,
     misses: Option<Target>,
     captured: u32,
 }
@@ -33,11 +40,16 @@ impl Guides {
         let t = &*ctx.targets;
         let target = |name| Target::new(device, name, t.size, 1, F::Rgba16Float, TextureUsages::RENDER_ATTACHMENT);
         let shader = device.device.create_shader_module(gpu::include_wgsl!("guides.wgsl"));
+        let separate = matches!(t.resolution.mode, Reconstruction3D::MetalFx(MetalFxMode::Denoised, _));
         let input = Draw::new(
             device,
             &shader,
-            "capture_guides",
-            &[F::Rgba16Float; 3],
+            if separate { "capture_separate" } else { "capture_guides" },
+            if separate {
+                &[F::Rgba16Float, F::Rgba16Float, F::Rgba16Float, F::R16Float]
+            } else {
+                &[F::Rgba16Float; 3]
+            },
             &[
                 (0, t.uniform.as_entire_binding()),
                 (1, Texture(&t.depth.view)),
@@ -53,6 +65,8 @@ impl Guides {
             diffuse: target("Diffuse albedo"),
             specular: target("Specular albedo"),
             surface: target("Normal and roughness"),
+            roughness: separate
+                .then(|| Target::new(device, "Roughness", t.size, 1, F::R16Float, TextureUsages::RENDER_ATTACHMENT)),
             misses: None,
             captured: ctx.frame,
         }
@@ -60,7 +74,19 @@ impl Guides {
 
     fn capture(&mut self, ctx: &mut FrameContext<'_>) {
         self.captured = ctx.frame;
-        self.input.draw(&mut ctx.encoder, [&self.diffuse, &self.specular, &self.surface], "Ray reconstruction guides");
+        if let Some(roughness) = &self.roughness {
+            self.input.draw(
+                &mut ctx.encoder,
+                [&self.diffuse, &self.specular, &self.surface, roughness],
+                "Ray reconstruction guides",
+            );
+        } else {
+            self.input.draw(
+                &mut ctx.encoder,
+                [&self.diffuse, &self.specular, &self.surface],
+                "Ray reconstruction guides",
+            );
+        }
         if ctx.targets.specular_hit.is_none() && self.misses.is_none() {
             let blank = Target::new(
                 ctx.gpu,
@@ -164,11 +190,9 @@ impl Draw {
 }
 
 impl Reconstruct {
-    pub fn new(gpu: &Gpu, targets: &ViewResources, linear: &gpu::Sampler) -> Self {
+    pub fn new(gpu: &Gpu, targets: &ViewResources, linear: &gpu::Sampler, history: Option<&[Target; 2]>) -> Self {
         use BindingResource::{Sampler, TextureView as Texture};
         let raster = TextureUsages::RENDER_ATTACHMENT;
-        let depth = Target::new(gpu, "Reversed depth", targets.size, 1, F::R32Float, raster);
-        let motion = Target::new(gpu, "Reconstruction motion", targets.size, 1, F::Rg16Float, raster);
         let output = Target::new(
             gpu,
             "Reconstructed HDR",
@@ -177,59 +201,112 @@ impl Reconstruct {
             HDR_FORMAT,
             raster | TextureUsages::STORAGE_BINDING,
         );
+        let scaler = match targets.resolution.mode {
+            Reconstruction3D::MetalFx(mode, _) => {
+                Some(gpu.device.create_metal_fx(mode, targets.size, targets.resolution.output))
+            }
+            _ => None,
+        };
         let shader = gpu.device.create_shader_module(gpu::include_wgsl!("reconstruct.wgsl"));
-        let inputs = Draw::new(
-            gpu,
-            &shader,
-            "convert",
-            &[F::R32Float, F::Rg16Float],
-            &[(0, Texture(&targets.depth.view)), (1, Texture(&targets.motion.view))],
-        );
-        let fallback = Draw::new(
-            gpu,
-            &shader,
-            "fallback",
-            &[HDR_FORMAT],
-            &[(2, Texture(&targets.hdr.view)), (3, Sampler(linear))],
-        );
-        Self { depth, motion, output, inputs, fallback, guides: None }
+        let fallback = |source: &Target| {
+            Draw::new(gpu, &shader, "fallback", &[HDR_FORMAT], &[(2, Texture(&source.view)), (3, Sampler(linear))])
+        };
+        let (temporal, spatial) = if let Some(h) = history {
+            (None, Some(Box::new(h.each_ref().map(fallback))))
+        } else {
+            let depth = Target::new(gpu, "Reversed depth", targets.size, 1, F::R32Float, raster);
+            let motion = Target::new(gpu, "Reconstruction motion", targets.size, 1, F::Rg16Float, raster);
+            let inputs = Draw::new(
+                gpu,
+                &shader,
+                "convert",
+                &[F::R32Float, F::Rg16Float],
+                &[(0, Texture(&targets.depth.view)), (1, Texture(&targets.motion.view))],
+            );
+            (Some(Box::new(Temporal { depth, motion, inputs, fallback: fallback(&targets.hdr) })), None)
+        };
+        Self { temporal, spatial, output, scaler, guides: None }
     }
 
     pub fn capture(&mut self, ctx: &mut FrameContext<'_>, table: &gpu::TextureView, linear: &gpu::Sampler) {
         self.guides.get_or_insert_with(|| Box::new(Guides::new(ctx, table, linear))).capture(ctx);
     }
 
-    pub fn record(&self, ctx: &mut FrameContext<'_>, reset: bool) {
-        let Reconstruction3D::Dlss(mode) = ctx.targets.resolution.mode else { return };
-        self.inputs.draw(&mut ctx.encoder, [&self.depth, &self.motion], "Depth and motion");
-        let mut fallback = ctx.gpu.device.create_command_encoder(&Default::default());
-        self.fallback.draw(&mut fallback, [&self.output], "Reconstruction fallback");
-        let request = gpu::DlssFrame {
-            frame: ctx.targets.video.0.unwrap_or(ctx.frame),
-            view: ctx.view_index as u32,
-            mode: mode.mode(),
-            camera: camera(ctx.view, ctx.targets.size, ctx.targets.jitter_ndc, reset),
-            color: &ctx.targets.hdr.texture,
-            depth: &self.depth.texture,
-            motion: &self.motion.texture,
-            output: &self.output.texture,
-            for_generation: ctx.targets.video.1,
-        };
-        let options = ctx.targets.resolution.dlss;
-        let evaluation = if options.ray_reconstruction {
-            if let Some(inputs) = self.guides.as_ref().and_then(|g| g.inputs(ctx.frame, ctx.targets)) {
-                ctx.encoder.dlss_ray_reconstruction(request, inputs, options.ray_model, fallback.finish())
-            } else {
-                Err(gpu::VideoError::InvalidInput)
-            }
-        } else {
-            ctx.encoder.dlss_with_model(request, options.model, fallback.finish())
-        };
+    fn scaler(&self) -> gpu::VideoResult<&gpu::MetalFxScaler> {
+        self.scaler.as_ref().ok_or(gpu::VideoError::InvalidInput)?.as_ref().map_err(|e| *e)
+    }
+
+    fn finish(&self, ctx: &mut FrameContext<'_>, fallback: &Draw, evaluation: gpu::VideoResult<gpu::Evaluation>) {
         if evaluation.is_err() {
-            self.fallback.draw(&mut ctx.encoder, [&self.output], "Invalid reconstruction inputs");
+            fallback.draw(&mut ctx.encoder, [&self.output], "Invalid reconstruction inputs");
         }
         ctx.targets.evaluation = Some(evaluation);
         ctx.targets.last = Some((ctx.frame, self.output.view.clone()));
+    }
+
+    pub fn after_taa(&self, ctx: &mut FrameContext<'_>, history: &[Target; 2], written: usize) {
+        let Some(draws) = &self.spatial else { return };
+        let draw = &draws[written];
+        let mut fallback = ctx.gpu.device.create_command_encoder(&Default::default());
+        draw.draw(&mut fallback, [&self.output], "Spatial scaling fallback");
+        let inputs =
+            gpu::MetalFxFrame { color: &history[written].texture, output: &self.output.texture, temporal: None };
+        let evaluation = self.scaler().and_then(|s| ctx.encoder.metal_fx(s, inputs, fallback.finish()));
+        self.finish(ctx, draw, evaluation);
+    }
+
+    pub fn record(&self, ctx: &mut FrameContext<'_>, reset: bool) {
+        let Some(t) = &self.temporal else { return };
+        t.inputs.draw(&mut ctx.encoder, [&t.depth, &t.motion], "Depth and motion");
+        let mut fallback = ctx.gpu.device.create_command_encoder(&Default::default());
+        t.fallback.draw(&mut fallback, [&self.output], "Reconstruction fallback");
+        let options = ctx.targets.resolution.dlss;
+        let evaluation = match ctx.targets.resolution.mode {
+            Reconstruction3D::Native => return,
+            Reconstruction3D::MetalFx(_, _) => self.scaler().and_then(|s| {
+                let denoise = self
+                    .guides
+                    .as_ref()
+                    .and_then(|g| Some((g.inputs(ctx.frame, ctx.targets)?, &g.roughness.as_ref()?.texture)));
+                let [w, h] = ctx.targets.size;
+                let jitter_pixels = (ctx.targets.jitter_ndc * Vec2::new(-(w as f32), h as f32) * 0.5).to_array();
+                let request = gpu::MetalFxFrame {
+                    color: &ctx.targets.hdr.texture,
+                    output: &self.output.texture,
+                    temporal: Some(gpu::MetalFxTemporal {
+                        depth: &t.depth.texture,
+                        motion: &t.motion.texture,
+                        jitter_pixels,
+                        reset,
+                        denoise,
+                    }),
+                };
+                ctx.encoder.metal_fx(s, request, fallback.finish())
+            }),
+            Reconstruction3D::Dlss(mode) => {
+                let request = gpu::DlssFrame {
+                    frame: ctx.targets.video.0.unwrap_or(ctx.frame),
+                    view: ctx.view_index as u32,
+                    mode: mode.mode(),
+                    camera: camera(ctx.view, ctx.targets.size, ctx.targets.jitter_ndc, reset),
+                    color: &ctx.targets.hdr.texture,
+                    depth: &t.depth.texture,
+                    motion: &t.motion.texture,
+                    output: &self.output.texture,
+                    for_generation: ctx.targets.video.1,
+                };
+                if options.ray_reconstruction {
+                    if let Some(inputs) = self.guides.as_ref().and_then(|g| g.inputs(ctx.frame, ctx.targets)) {
+                        ctx.encoder.dlss_ray_reconstruction(request, inputs, options.ray_model, fallback.finish())
+                    } else {
+                        Err(gpu::VideoError::InvalidInput)
+                    }
+                } else {
+                    ctx.encoder.dlss_with_model(request, options.model, fallback.finish())
+                }
+            }
+        };
+        self.finish(ctx, &t.fallback, evaluation);
     }
 }
 

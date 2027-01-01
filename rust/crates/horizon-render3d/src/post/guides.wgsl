@@ -27,8 +27,7 @@ fn returned_light(f0: vec3f, table: vec2f) -> vec3f {
     return (f0 * table.x + table.y) * (1.0 + f0 * (1.0 / max(0.001,table.x + table.y) - 1.0));
 }
 
-@fragment
-fn capture_guides(@builtin(position) at: vec4f) -> Guides {
+fn material_guides(at: vec4f) -> Guides {
     let pixel = vec2u(at.xy);
     let z = textureLoad(depth,pixel,0);
     if z == 0.0 {
@@ -60,4 +59,24 @@ fn capture_guides(@builtin(position) at: vec4f) -> Guides {
     let diffuse = color.rgb * (1.0-metallic) * (1.0-dielectric);
     let specular = mix(dielectric, returned_light(color.rgb,table),metallic);
     return Guides(vec4f(saturate(diffuse),1.0),vec4f(saturate(specular),1.0),vec4f(n,roughness));
+}
+
+@fragment
+fn capture_guides(@builtin(position) at: vec4f) -> Guides {
+    return material_guides(at);
+}
+
+// MetalFX consumes the same data with a separate single-channel roughness
+// texture. Write it in the same pass without paying for it on other paths.
+struct SeparateGuides {
+    @location(0) diffuse: vec4f,
+    @location(1) specular: vec4f,
+    @location(2) normal: vec4f,
+    @location(3) roughness: f32,
+}
+
+@fragment
+fn capture_separate(@builtin(position) at: vec4f) -> SeparateGuides {
+    let g = material_guides(at);
+    return SeparateGuides(g.diffuse,g.specular,vec4f(g.surface.xyz,1.0),g.surface.w);
 }

@@ -209,7 +209,12 @@ impl GraphicsWindow3D {
     }
 
     fn sections(&self) -> &'static [(&'static str, &'static [Row]); 4] {
-        if self.editor { &rows::VIEWPORT } else { &SECTIONS }
+        match (self.support.backend.as_str(), self.editor) {
+            ("Metal", true) => &rows::METAL_VIEWPORT,
+            ("Metal", false) => &rows::METAL_DISPLAY,
+            (_, true) => &rows::VIEWPORT,
+            (_, false) => &SECTIONS,
+        }
     }
     fn rows(&self) -> &'static [Row] {
         self.sections()[self.section].1
@@ -234,12 +239,17 @@ impl GraphicsWindow3D {
     fn disabled(&self, row: Row) -> Option<&'static str> {
         let mut current = self.preview.current();
         if current.graphics.upscaling == crate::components3d::Upscaling3D::Auto
-            && self
-                .observed
-                .as_ref()
-                .is_some_and(|s| matches!(s.reconstruction, crate::render3d::Reconstruction3D::Dlss(_)))
+            && let Some(s) = &self.observed
         {
-            current.graphics.upscaling = crate::components3d::Upscaling3D::Dlaa;
+            use crate::components3d::Upscaling3D as U;
+            use crate::render3d::{MetalFxMode as M, Reconstruction3D as R};
+            current.graphics.upscaling = match s.reconstruction {
+                R::Native => U::Native,
+                R::Dlss(_) => U::Dlaa,
+                R::MetalFx(M::Spatial, _) => U::MetalFxSpatial,
+                R::MetalFx(M::Temporal, _) => U::MetalFxQuality,
+                R::MetalFx(M::Denoised, _) => U::MetalFxDenoised,
+            };
         }
         row.disabled(&self.support, &current)
     }

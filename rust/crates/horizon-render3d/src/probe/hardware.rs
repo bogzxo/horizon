@@ -210,7 +210,7 @@ pub(super) fn prepare<'a>(
         sunlight: env.sun_color,
         count: ctx.scene.lamps.now(ctx.world).len() as u32,
         ambient: env.ambient,
-        neural: u32::from(ctx.targets.resolution.dlss.ray_reconstruction),
+        neural: u32::from(ctx.targets.resolution.guided()),
     };
     ctx.give(&resources.light, bytemuck::bytes_of(&light));
     Some((p, resources))
