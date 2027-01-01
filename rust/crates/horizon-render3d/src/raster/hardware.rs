@@ -697,6 +697,16 @@ pub(crate) mod rig {
         /// Beside a Vulkan device in the same process, NVIDIA's DX12 driver (621.14) refuses mesh pipelines that
         /// it takes otherwise. A program has only one of the two, but tests would share a process.
         pub fn each(module: &str, test: &str, run: impl FnOnce(Self)) {
+            Self::portable(module, test, |rig| {
+                let caps = rig.gpu.caps;
+                assert!(caps.mesh_shaders, "{} has no mesh shaders, on DX12 for want of dxcompiler.dll: {caps:?}", rig.name);
+                run(rig)
+            });
+        }
+
+        /// Tests of shading and postprocessing accept the player's vertex
+        /// pulling path. Keep the strict check in mesh pipeline tests.
+        pub fn portable(module: &str, test: &str, run: impl FnOnce(Self)) {
             const BACKEND: &str = "HORIZON_RASTER_TEST_BACKEND";
             static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
             assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
@@ -747,7 +757,13 @@ pub(crate) mod rig {
         fn new(name: &'static str, instance: horizon_gpu::Instance, backend: horizon_gpu::Backend) -> Self {
             let (device, caps) = pollster::block_on(GraphicsDevice::request_3d(&instance, None)).unwrap();
             assert_eq!(device.adapter.get_info().backend, backend);
-            assert!(caps.mesh_shaders, "{name} has no mesh shaders, on DX12 for want of dxcompiler.dll: {caps:?}");
+            let mut caps = caps;
+            if std::env::var_os("HORIZON_TEST_VERTEX_ONLY").is_some() {
+                caps.mesh_shaders = false;
+                caps.int64_buffer = false;
+                caps.int64_texture = false;
+                caps.timestamps = false;
+            }
             Self::on(name, device, caps)
         }
 

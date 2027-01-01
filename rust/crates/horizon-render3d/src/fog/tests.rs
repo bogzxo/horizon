@@ -47,9 +47,9 @@ fn places(stage: &Stage, shot: &Shot) -> Vec<Option<Vec3>> {
 /// A small tinted smoke pocket lies in the same field. When the fog of the
 /// whole scene goes to zero the pocket must still be visible on its own.
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn turn_under_a_crown_keeps_the_sun_gap_in_place() {
-    Rig::each(module_path!(), "turn_under_a_crown_keeps_the_sun_gap_in_place", |rig| {
+    Rig::portable(module_path!(), "turn_under_a_crown_keeps_the_sun_gap_in_place", |rig| {
         let mut stage = shaft(&rig);
         let to = stage.world.views[0].camera;
         let from = looking(to.position, Vec3::new(4.0, 1.5, 2.0));
@@ -93,9 +93,9 @@ fn turn_under_a_crown_keeps_the_sun_gap_in_place() {
 /// Crossing a sphere through its centre gives the same optical depth as
 /// crossing a box of the same width. The unlit corners tell the shapes apart.
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn local_fog_obeys_shape_and_extinction_without_background_fog() {
-    Rig::each(module_path!(), "local_fog_obeys_shape_and_extinction_without_background_fog", |rig| {
+    Rig::portable(module_path!(), "local_fog_obeys_shape_and_extinction_without_background_fog", |rig| {
         use crate::{FogShape3D, FogVolume3D};
         let wall = (Vec3::new(-30.0, -30.0, -18.0), Vec3::new(30.0, 30.0, -17.0));
         let env = GpuEnvironment { ambient: [1.0; 3], ..Default::default() };
@@ -126,9 +126,9 @@ fn local_fog_obeys_shape_and_extinction_without_background_fog() {
 /// A dense, neutral medium in front of a bright amber lamp. Test the HDR
 /// response before display mapping so its shoulder cannot hide a clipped red channel.
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn dense_fog_keeps_a_bright_lamps_color_and_gradient() {
-    Rig::each(module_path!(), "dense_fog_keeps_a_bright_lamps_color_and_gradient", |rig| {
+    Rig::portable(module_path!(), "dense_fog_keeps_a_bright_lamps_color_and_gradient", |rig| {
         let wall = (Vec3::new(-30.0, -30.0, -18.0), Vec3::new(30.0, 30.0, -17.0));
         let env = GpuEnvironment {
             fog_color: [1.0; 3], fog_density: 0.12, fog_height: 100.0, ..Default::default()
@@ -157,9 +157,9 @@ fn dense_fog_keeps_a_bright_lamps_color_and_gradient() {
 
 /// Every pixel against the sum over 300 steps along the line of sight, with the camera above the thick fog and inside of it.
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn fog_transmittance_matches_the_integral() {
-    Rig::each(module_path!(), "fog_transmittance_matches_the_integral", |rig| {
+    Rig::portable(module_path!(), "fog_transmittance_matches_the_integral", |rig| {
         let (density, height, falloff) = (0.04, 1.0, 0.35);
         for eye in [Vec3::new(0.0, 6.0, 30.0), Vec3::new(0.0, 0.7, 30.0)] {
             let environment = GpuEnvironment {
@@ -218,9 +218,9 @@ fn shaft(rig: &Rig) -> Stage {
 }
 
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn light_shaft_stops_at_a_shadow() {
-    Rig::each(module_path!(), "light_shaft_stops_at_a_shadow", |rig| {
+    Rig::portable(module_path!(), "light_shaft_stops_at_a_shadow", |rig| {
         let mut stage = shaft(&rig);
         run(&rig, &mut stage, 60);
         let shot = stage.shoot(&rig);
@@ -238,9 +238,9 @@ fn light_shaft_stops_at_a_shadow() {
 /// From under a roof of 100 m, a wall stands 1500 m away in the sun. The haze between has the light of the sun, not half of
 /// it as the air in the volume.
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn haze_behind_the_volume_has_its_own_light() {
-    Rig::each(module_path!(), "haze_behind_the_volume_has_its_own_light", |rig| {
+    Rig::portable(module_path!(), "haze_behind_the_volume_has_its_own_light", |rig| {
         let (density, edge, wall) = (0.0008f32, 100.0f32, 1500.0f32);
         let blocks = [
             (Vec3::new(-150.0, 20.0, -edge), Vec3::new(150.0, 21.0, 60.0)),
@@ -271,9 +271,9 @@ fn haze_behind_the_volume_has_its_own_light() {
 /// Rain hangs in shafts from 55 m on. A lamp 15 m away lights the fog in front of them and not them, so a black wall behind them gets no
 /// brighter from the rain at night. By day the light is the same everywhere, and the shafts are as bright as the haze.
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn rain_shafts_have_no_light_from_lamps_in_front_of_them() {
-    Rig::each(module_path!(), "rain_shafts_have_no_light_from_lamps_in_front_of_them", |rig| {
+    Rig::portable(module_path!(), "rain_shafts_have_no_light_from_lamps_in_front_of_them", |rig| {
         let wall = (Vec3::new(-300.0, -300.0, -160.0), Vec3::new(300.0, 300.0, -150.0));
         let look = |ambient: f32, lamps: Vec<GpuLight>, [rain, wind]: [f32; 2]| {
             let environment = GpuEnvironment {
@@ -304,9 +304,9 @@ fn rain_shafts_have_no_light_from_lamps_in_front_of_them() {
 /// A black pane 40 m away, and a clear one. The fog in front of the first is all there is to see but for its mirror image of
 /// the grey sky, and the second changes nothing about the fog.
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn fog_lies_in_front_of_glass() {
-    Rig::each(module_path!(), "fog_lies_in_front_of_glass", |rig| {
+    Rig::portable(module_path!(), "fog_lies_in_front_of_glass", |rig| {
         let density = 0.03f32;
         let environment = GpuEnvironment {
             sun_direction: [0.0, -1.0, 0.0],
@@ -357,9 +357,9 @@ fn fog_lies_in_front_of_glass() {
 }
 
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn still_fog_does_not_flicker() {
-    Rig::each(module_path!(), "still_fog_does_not_flicker", |rig| {
+    Rig::portable(module_path!(), "still_fog_does_not_flicker", |rig| {
         let mut stage = shaft(&rig);
         run(&rig, &mut stage, 60);
         let mut last = stage.shoot(&rig).hdr;
@@ -379,9 +379,9 @@ fn still_fog_does_not_flicker() {
 
 /// From a day to a night at once, as when somebody picks another preset. The mean over 20 frames would have the day in it for 250 more.
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn fog_forgets_the_day_when_night_comes_at_once() {
-    Rig::each(module_path!(), "fog_forgets_the_day_when_night_comes_at_once", |rig| {
+    Rig::portable(module_path!(), "fog_forgets_the_day_when_night_comes_at_once", |rig| {
         let mut stage = shaft(&rig);
         stage.world.environment.sun_color = [90_000.0; 3];
         run(&rig, &mut stage, 40);
@@ -401,9 +401,9 @@ const WAYS: [f32; 2] = [0.0, 1.0];
 
 /// While nothing moves nobody sees that the fog behind walls and the ground has no light, and there is a good part of it.
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn fog_behind_walls_is_left_out_unseen() {
-    Rig::each(module_path!(), "fog_behind_walls_is_left_out_unseen", |rig| {
+    Rig::portable(module_path!(), "fog_behind_walls_is_left_out_unseen", |rig| {
         let [all, seen] = WAYS.map(|way| {
             FOG_BEHIND.set(way);
             let mut stage = shaft(&rig);
@@ -426,9 +426,9 @@ fn fog_behind_walls_is_left_out_unseen() {
 /// A pillar hides the shaft of light until the camera steps to the side, and another time the camera turns to it. The frames after
 /// that are as close to the picture that stays in the end as with light behind the pillar.
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn fog_that_comes_into_view_does_not_flicker() {
-    Rig::each(module_path!(), "fog_that_comes_into_view_does_not_flicker", |rig| {
+    Rig::portable(module_path!(), "fog_that_comes_into_view_does_not_flicker", |rig| {
         let eye = Vec3::new(0.0, 1.5, 5.0);
         let ahead = looking(eye, Vec3::new(0.0, 1.5, 0.0));
         let ways = [
@@ -486,9 +486,9 @@ fn fog_that_comes_into_view_does_not_flicker() {
 
 /// Noon outside, fog everywhere, and a room without a window.
 #[test]
-#[ignore = "needs a GPU with mesh shaders"]
+#[ignore = "needs a 3D device"]
 fn fog_in_a_closed_room_is_dark() {
-    Rig::each(module_path!(), "fog_in_a_closed_room_is_dark", |rig| {
+    Rig::portable(module_path!(), "fog_in_a_closed_room_is_dark", |rig| {
         let mut paper = noon();
         paper.blocks = walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.25);
         paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.3, 60.0), Vec3::splat(0.7)));

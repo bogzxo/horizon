@@ -117,7 +117,7 @@ fn fill(rig: &Rig, enc: &mut gpu::CommandEncoder, depth: &Target, block: bool) {
 #[test]
 #[ignore = "native GPU"]
 fn every_receiver_is_written_once_and_only_the_blocker_casts_a_shadow() {
-    Rig::each(module_path!(), "every_receiver_is_written_once_and_only_the_blocker_casts_a_shadow", |rig| {
+    Rig::portable(module_path!(), "every_receiver_is_written_once_and_only_the_blocker_casts_a_shadow", |rig| {
         let gpu = &rig.gpu;
         let size = [259, 147];
         let pixels = size[0] * size[1];
