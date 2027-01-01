@@ -103,7 +103,25 @@ Sky, ambient light, fog, wind, weather and camera settings of the scene. Related
 | `foliage` | auto, performance, balanced, quality, cinematic | `auto` | Plant density for grass and painted plants. `auto` uses the quality of the scene. Plants of a lower quality have the same positions in a higher one. |
 | `foliage_amount` | float | `1` | Factor for the plant density. `0.5` is half, `0` only keeps kinds with `scales_with_quality: false`. |
 | `ambient_occlusion` | auto, on, off | `auto` | Ambient occlusion: darkens corners and gaps. `auto` uses `quality`. |
-| `reflections` | auto, on, off | `auto` | Screen-space reflections on smooth surfaces. If off, only probes and the sky are reflected. `auto` uses `quality`. |
+| `reflections` | auto, on, off | `auto` | Reflections on smooth surfaces. If off, only probes and the sky are reflected. `auto` uses `quality`. |
+| `contact_shadows` | auto, on, off | `auto` | Short screen-space shadows from visible surfaces and leaves. |
+| `ray_shadows` | auto, on, off | `auto` | Trace sunlight against nearby opaque meshes on supported devices. |
+| `ray_local_shadows` | auto, on, off | `auto` | Trace soft shadows for nearby point and spot lights with shadows enabled. |
+| `ray_occlusion` | auto, on, off | `auto` | Trace nearby opaque surfaces for ambient occlusion, falling back to screen depth. |
+| `ray_reflections` | auto, on, off | `auto` | Trace reflected rays outside the image. Requires reflections. |
+| `rtxgi` | auto, on, off | `auto` | Cache diffuse bounce light with NVIDIA RTXGI where available. |
+| `upscaling` | auto, native, dlaa, dlss_quality, dlss_balanced, dlss_performance, dlss_ultra_performance, nis_sharpen, nis_quality, nis_performance, metalfx_quality, metalfx_performance, metalfx_denoised, metalfx_denoised_performance, metalfx_spatial, metalfx_spatial_performance | `auto` | How to reconstruct the output image. DLAA runs at native resolution. |
+| `ray_reconstruction` | auto, on, off | `auto` | Use the neural ray reconstruction model in place of ordinary DLSS. |
+| `dlss_model` | auto, j, k, l, m | `auto` | Model for Super Resolution and DLAA. |
+| `ray_model` | auto, d, e, f | `auto` | Model for Ray Reconstruction. |
+| `nis_sharpness` | float? | `null` | NVIDIA Image Scaling sharpening, from zero to one. |
+| `dynamic_vibrance` | float? | `null` | RTX Dynamic Vibrance intensity after tone mapping. Zero disables it. |
+| `saturation_boost` | float? | `null` | Extra saturation from Dynamic Vibrance, from zero to one. |
+| `ray_distance` | float? | `null` | Radius of the ray scene in meters. |
+| `ray_geometry_mib` | int? | `null` | Budget for ray geometry in MiB. |
+| `ray_cache_mib` | int? | `null` | Radiance cache budget in MiB. |
+| `ray_history` | int? | `null` | Number of frames to keep indirect light. |
+| `ray_scene_scale` | float? | `null` | Spatial resolution of the radiance cache. |
 | `antialiasing` | bool | `true` | Antialiasing. |
 | `lod_error` | float? | `null` | Maximum LOD error of meshes in pixels. If not set, `quality` decides. |
 | `triangle_budget` | int? | `null` | Maximum number of triangles. If not set, `quality` decides. |
