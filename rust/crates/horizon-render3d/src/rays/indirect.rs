@@ -100,19 +100,22 @@ impl HitTable {
     fn new(gpu: &Gpu, scene: &RayScene, cache: &HashMap<Key, Entry>, meshes: &[RayMesh]) -> Option<Self> {
         // Store normals once per mesh. A tiny table indexed by TLAS order
         // selects them even when the original instance numbers are sparse.
-        let mut data = vec![[0u32; 2]; meshes.len().div_ceil(2)];
+        let mut data = vec![0u32; meshes.len().next_multiple_of(2)];
         let mut offsets = HashMap::with_capacity(cache.len());
         for entry in cache.values() {
             let State::Ready(mesh, attributes) = &entry.state else { continue };
-            let end = data.len().checked_add(attributes.len())?;
-            if (end as u64) * 8 > gpu.device.limits().max_storage_buffer_binding_size {
+            let words = attributes.faces.len() * 2 + attributes.uv.len() * 3;
+            let end = data.len().checked_add(words.next_multiple_of(2))?;
+            if (end as u64) * 4 > gpu.device.limits().max_storage_buffer_binding_size {
                 return None;
             }
-            offsets.insert(mesh, data.len() as u32);
-            data.extend_from_slice(attributes);
+            offsets.insert(mesh, (data.len() / 2) as u32);
+            data.extend_from_slice(bytemuck::cast_slice(&attributes.faces));
+            data.extend_from_slice(bytemuck::cast_slice(&attributes.uv));
+            data.resize(end, 0);
         }
         for (i, mesh) in meshes.iter().enumerate() {
-            data[i / 2][i % 2] = *offsets.get(mesh)?;
+            data[i] = *offsets.get(mesh)?;
         }
         let bytes = bytemuck::cast_slice(&data);
         let buffer = storage_buffer(gpu, "Ray hit attributes", bytes.len() as u64);
@@ -262,7 +265,8 @@ impl Indirect {
         materials.set_pipeline(&programs.materials);
         materials.set_bind_group(0, &screen.materials[0], &[]);
         materials.set_bind_group(1, &screen.materials[1], &[]);
-        materials.dispatch_workgroups((ctx.world.materials.len() as u32).div_ceil(64), 1, 1);
+        let count = ctx.world.materials.len() as u32;
+        materials.dispatch_workgroups(count.min(32768), count.div_ceil(32768), 1);
         ctx.part("gi: RTXGI materials");
         let trace = &screen.trace;
         programs.sharc.update(ctx.encoder.compute("RTXGI update"), trace);
@@ -276,7 +280,7 @@ impl Indirect {
         let samples = w.div_ceil(2) * h.div_ceil(2);
         stats.rtxgi = true;
         stats.gi_queries += samples;
-        stats.gi_bytes += view.cache.size() + w * h * 24 + samples * 16 + ctx.scene.materials.size() / 4;
+        stats.gi_bytes += view.cache.size() + w * h * 24 + samples * 16 + screen.response_bytes;
         stats.gi_entries = stats.gi_entries.saturating_add(entries);
     }
 }
@@ -311,6 +315,7 @@ struct Screen {
     params: Input,
     groups: [[BindGroup; 2]; 2],
     materials: [BindGroup; 2],
+    response_bytes: u64,
     filters: [BindGroup; 2],
     light: [TextureView; 2],
     now: usize,
@@ -324,7 +329,12 @@ impl Screen {
             |label, extent, format| Target::new(gpu, label, extent, 1, format, TextureUsages::STORAGE_BINDING).view;
         let samples = image("RTXGI samples", t.size.map(|x| x.div_ceil(2)), HDR_FORMAT);
         let filtered = image("RTXGI diffuse filter", t.size.map(|x| x.div_ceil(2)), HDR_FORMAT);
-        let response = storage_buffer(gpu, "Diffuse response", s.materials.size() / 4);
+        // The response header is always present. Under a binding limit, excess
+        // materials still provide their mean instead of indexing a missing tile.
+        let capacity = s.materials.size() / size_of::<GpuMaterial>() as u64;
+        let response_bytes =
+            (capacity * 32 + (capacity * 1024).min(8 * MIB)).min(gpu.device.limits().max_storage_buffer_binding_size);
+        let response = storage_buffer(gpu, "Diffuse response", response_bytes);
         let materials = [
             bind(
                 gpu,
@@ -394,7 +404,18 @@ impl Screen {
                 )
             })
         });
-        Self { scene: hits.scene.clone(), trace, params, groups, light, materials, filters, now: 0, last: None }
+        Self {
+            scene: hits.scene.clone(),
+            trace,
+            params,
+            groups,
+            light,
+            materials,
+            response_bytes,
+            filters,
+            now: 0,
+            last: None,
+        }
     }
 
     fn record(&mut self, ctx: &mut FrameContext<'_>, p: &Programs, reset: bool) {

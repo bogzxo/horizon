@@ -129,6 +129,10 @@ struct Surface {
     float t;
 };
 
+float2 uv16(uint word) {
+    return float2(f16tof32(word), f16tof32(word >> 16));
+}
+
 bool trace(RayDesc ray, out Surface s) {
     s = (Surface)0;
     RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
@@ -141,14 +145,24 @@ bool trace(RayDesc ray, out Surface s) {
     uint i = q.CommittedInstanceID();
     uint index = hits.Load(4 * q.CommittedInstanceIndex()) + q.CommittedPrimitiveIndex();
     uint2 primitive = hits.Load2(8 * index);
-    uint slot = instances.Load(128 * i + 100) + primitive.y;
+    uint slot = instances.Load(128 * i + 100) + (primitive.y & 255u);
     uint material = slots.Load(4 * slot) * 32;
     s.t = q.CommittedRayT();
     s.p = ray.Origin + s.t * ray.Direction;
     s.n = normalize(mul(decode(primitive.x), (float3x3)q.CommittedWorldToObject3x4()));
     if (dot(s.n, ray.Direction) > 0) s.n = -s.n;
     s.diffuse = saturate(asfloat(materials.Load3(material)));
-    s.emission = max(0.0, asfloat(materials.Load3(material + 16)));
+    uint4 glow = materials.Load4(material + 16);
+    s.emission = max(0.0, asfloat(glow.xyz));
+    uint offset = primitive.y >> 8;
+    if (glow.w != 0 && offset != 0) {
+        uint3 packed = hits.Load3(8 * index + 4 * offset);
+        float2 bary = q.CommittedTriangleBarycentrics();
+        float2 uv = uv16(packed.x) * (1 - bary.x - bary.y) + uv16(packed.y) * bary.x + uv16(packed.z) * bary.y;
+        uint2 texel = min(uint2(frac(uv * uv16(materials.Load(material + 12))) * 16), 15u);
+        uint tex = materials.Load(glow.w + 4 * (texel.x + 16 * texel.y));
+        s.emission *= float3(tex & 255u, (tex >> 8) & 255u, (tex >> 16) & 255u) / 255.0;
+    }
     return true;
 }
 

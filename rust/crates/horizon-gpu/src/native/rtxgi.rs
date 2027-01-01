@@ -24,10 +24,14 @@ pub struct RtxGiInputs<'a> {
     pub depth: &'a TextureView,
     pub normals: &'a TextureView,
     pub sky_map: &'a TextureView,
+    /// Instance bases in pairs, then one (normal, slot) pair per triangle. The high
+    /// 24 bits of the slot can point forward in u32s to three half2 UVs.
     pub hits: &'a Buffer,
     pub instances: &'a Buffer,
     pub slots: &'a Buffer,
-    /// Two float4s per material, diffuse RGB and emission RGB, alphas reserved.
+    /// Two float4s per material, diffuse RGB and emission RGB. Optional fourth words
+    /// hold a packed half2 UV scale and a byte offset to a 16x16 RGBA8 emission mask.
+    /// A zero offset means the surface has constant emission.
     pub materials: &'a Buffer,
     pub lamps: &'a Buffer,
     pub samples: &'a TextureView,

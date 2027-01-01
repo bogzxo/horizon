@@ -127,9 +127,9 @@ fn rtxgi_resolves_and_reuses_an_emissive_surface() {
     camera[76..].copy_from_slice(&[64., 64., 1. / 64., 1. / 64.]);
     let view = upload(BufferUsages::UNIFORM, bytemuck::cast_slice(&camera));
     let sky = upload(BufferUsages::UNIFORM, &[0; 48]);
-    let hits = upload(BufferUsages::STORAGE, &[1, 0, 0, 0]);
+    let hits = upload(BufferUsages::STORAGE, &[1, 0, 0, 0, 0, 0, 0]);
     let zero = upload(BufferUsages::STORAGE, &[0; 32]);
-    let mut red = [0u32; 32];
+    let mut red = [0u32; 8 + 16 * 16];
     red[4] = 1f32.to_bits();
     let materials = upload(BufferUsages::STORAGE, &red);
     let image = |format, side, usage| {
@@ -182,51 +182,73 @@ fn rtxgi_resolves_and_reuses_an_emissive_surface() {
         usage: BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
-    for phase in 0..4 {
-        cache.prepare(
-            &gpu.queue,
-            RtxGiFrame {
-                to_sun: [0., 1., 0.],
-                reach: 100.,
-                phase,
-                lights: 0,
-                scale: 10.,
-                ambient: [0.; 3],
-                history: 8,
-            },
-        );
-        let mut enc = gpu.encoder("RTXGI room");
-        if phase == 0 {
-            cache.clear(&mut enc);
-            drop(enc.begin_render_pass(&RenderPassDescriptor {
-                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                    view: &depth,
-                    depth_ops: Some(Operations { load: LoadOp::Clear(1.), store: StoreOp::Store }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            }));
+    let render = || {
+        for phase in 0..4 {
+            cache.prepare(
+                &gpu.queue,
+                RtxGiFrame {
+                    to_sun: [0., 1., 0.],
+                    reach: 100.,
+                    phase,
+                    lights: 0,
+                    scale: 10.,
+                    ambient: [0.; 3],
+                    history: 8,
+                },
+            );
+            let mut enc = gpu.encoder("RTXGI room");
+            if phase == 0 {
+                cache.clear(&mut enc);
+                drop(enc.begin_render_pass(&RenderPassDescriptor {
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &depth,
+                        depth_ops: Some(Operations { load: LoadOp::Clear(1.), store: StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                }));
+            }
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                kernels.update(&mut pass, &bindings);
+                kernels.resolve(&mut pass, &bindings);
+                kernels.query(&mut pass, &bindings);
+            }
+            enc.copy_texture_to_buffer(
+                out.texture().as_image_copy(),
+                TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: None },
+                },
+                out.texture().size(),
+            );
+            gpu.queue.submit([enc.finish()]).unwrap();
         }
-        {
-            let mut pass = enc.begin_compute_pass(&Default::default());
-            kernels.update(&mut pass, &bindings);
-            kernels.resolve(&mut pass, &bindings);
-            kernels.query(&mut pass, &bindings);
-        }
-        enc.copy_texture_to_buffer(
-            out.texture().as_image_copy(),
-            TexelCopyBufferInfo {
-                buffer: &read,
-                layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: None },
-            },
-            out.texture().size(),
-        );
-        gpu.queue.submit([enc.finish()]).unwrap();
-    }
-    let bytes = pollster::block_on(gpu.read_buffer(&read, 0, 8192)).unwrap();
-    let pixels = bytemuck::pod_collect_to_vec::<_, [u16; 4]>(&bytes);
-    let cached = pixels.iter().filter(|p| p[3] == 0x4000).count();
-    let red = pixels.iter().filter(|p| (0x4246..=0x424a).contains(&p[0]) && p[1] == 0 && p[2] == 0).count();
-    eprintln!("1024 diffuse queries, {cached} reused radiance, {red} red, first {:?}", &pixels[..4]);
-    assert!(cached > 32 && red > 1000);
+        let bytes = pollster::block_on(gpu.read_buffer(&read, 0, 8192)).unwrap();
+        let pixels = bytemuck::pod_collect_to_vec::<_, [u16; 4]>(&bytes);
+        pixels
+    };
+    let check_light = |pixels: &[[u16; 4]]| {
+        let cached = pixels.iter().filter(|p| p[3] == 0x4000).count();
+        let red = pixels.iter().filter(|p| (0x4246..=0x424a).contains(&p[0]) && p[1] == 0 && p[2] == 0).count();
+        eprintln!("1024 diffuse queries, {cached} reused radiance, {red} red, first {:?}", &pixels[..4]);
+        assert!(cached > 32 && red > 1000);
+    };
+    check_light(&render());
+
+    // The same triangle now has just one luminous texel. Test identical
+    // geometry with UVs on the filament, then on the opaque housing.
+    red[3] = 0x3c00_3c00; // (1,1) UV scale
+    red[7] = 32; // map begins just after the two header vectors
+    red[8 + 4 * 16 + 4] = 0xff00_00ff;
+    gpu.queue.write_buffer(&materials, 0, bytemuck::cast_slice(&red));
+    let set_uv = |uv: u32| {
+        let record = [1, 0, 0, 2 << 8, uv, uv, uv];
+        gpu.queue.write_buffer(&hits, 0, bytemuck::cast_slice(&record));
+    };
+    set_uv(0x3480_3480); // texel (4,4), away from the filtering boundary
+    check_light(&render());
+    set_uv(0x3800_3800); // texel (8,8)
+    let dark = render();
+    assert!(dark.iter().all(|p| p[..3] == [0, 0, 0]), "dark part of the fixture emits light");
 }

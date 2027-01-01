@@ -1,6 +1,6 @@
-// Two edge-aware steps at ray resolution. The first limits isolated bright
-// samples using the neighbourhood with its brightest contributor removed.
-// Repeated bright samples still carry their full energy into the estimate.
+// Two edge-aware steps at ray resolution. Use the diffuse neighbourhood
+// to bound individual paths before interpolation. Multiple hits on the
+// same small emitter must not raise each other's limit.
 struct Filter {
     phase: u32, history: u32, reach: f32, max_frames: u32,
     room: vec3<f32>, use_probes: u32,
@@ -58,9 +58,8 @@ fn diffuse_filter(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_i
     }
     var sum = vec4<f32>(0.0);
     var weight = 0.0;
-    var peak = 0.0;
-    var strongest = vec3<f32>(0.0);
-    var strongest_weight = 0.0;
+    var energy = 0.0;
+    var support = 0.0;
     let step = min(STEP,2u);
     for (var i = 0u; i < 9u; i++) {
         let ij = vec2<u32>(i%3u,i/3u);
@@ -70,20 +69,35 @@ fn diffuse_filter(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_i
         let near = 1.0 - clamp(abs(surface.w-f.w)/max(0.07*surface.w,1e-8),0.0,1.0);
         let w = (same*near) * select(1.0,2.0,ij.x==1u) * select(1.0,2.0,ij.y==1u);
         let value = light[k];
-        let luminance = dot(value.rgb,vec3<f32>(0.25,0.5,0.25));
-        if STEP == 1u && luminance*w > peak {
-            peak = luminance*w;
-            strongest = value.rgb*w;
-            strongest_weight = w;
+        if STEP == 1u {
+            // Estimate the local scale in log light. Do not give the centre
+            // extra votes when deciding what is a plausible energy.
+            let power = dot(value.rgb, vec3<f32>(0.25,0.5,0.25));
+            energy += (same*near) * log2(1.0 + power);
+            support += same*near;
         }
         sum += value*w;
         weight += w;
     }
-    if STEP == 1u && weight-strongest_weight > 1.0 && peak > 0.0 {
-        let rest = max(sum.rgb-strongest,vec3<f32>(0.0));
-        let mean = dot(rest,vec3<f32>(0.25,0.5,0.25))/(weight-strongest_weight);
-        let limit = strongest_weight * (4.0*mean + 0.1);
-        sum = vec4<f32>(rest + strongest * min(1.0,limit/peak),sum.a);
+    var average = sum/max(weight,1e-6);
+    if STEP == 1u && support > 2.0 {
+        let base = exp2(energy / support) - 1.0;
+        let cap = 4.0 * base + 0.1;
+        // Apply the bound to each sample, never the combined colour. A
+        // rejected blue path must not tint all its warm neighbours.
+        var total = vec3<f32>(0.0);
+        for (var i = 0u; i < 9u; i++) {
+            let ij = vec2<u32>(i%3u,i/3u);
+            let k = center + ij.x + SIDE*ij.y - (SIDE+1u);
+            let f = face[k];
+            let same = clamp((dot(surface.xyz,f.xyz)-0.55)*2.2222,0.0,1.0);
+            let near = 1.0 - clamp(abs(surface.w-f.w)/max(0.07*surface.w,1e-8),0.0,1.0);
+            let w = (same*near) * select(1.0,2.0,ij.x==1u) * select(1.0,2.0,ij.y==1u);
+            let value = light[k].rgb;
+            let power = dot(value, vec3<f32>(0.25,0.5,0.25));
+            total += value*(w * min(1.0,cap/max(power,1e-6)));
+        }
+        average = vec4<f32>(total / weight,average.a);
     }
-    textureStore(result,id.xy,sum/max(weight,1e-6));
+    textureStore(result,id.xy,average);
 }

@@ -34,11 +34,13 @@ struct Key {
     mesh: u32,
     /// An opaque subset may differ between instances with material overrides.
     opaque: [u64; 4],
+    // Only meshes that mask emissive areas need texture coordinates in the ray scene.
+    mapped: [u64; 4],
 }
 
 impl Key {
     fn for_instance(world: &RenderWorld3D, inst: &GpuInstance, count: u32) -> Option<Self> {
-        let mut key = Self { mesh: inst.mesh, opaque: [0; 4] };
+        let mut key = Self { mesh: inst.mesh, opaque: [0; 4], mapped: [0; 4] };
         for slot in 0..(count as usize).min(256) {
             let Some(&index) = world.instance_materials.get(inst.material_base as usize + slot) else { continue };
             let Some(mat) = world.materials.get(index as usize) else { continue };
@@ -46,10 +48,13 @@ impl Key {
                 continue;
             }
             key.opaque[slot / 64] |= 1 << (slot % 64);
+            if mat.emissive_map & 32768 != 0 {
+                key.mapped[slot / 64] |= 1 << (slot % 64);
+            }
         }
         (key.opaque != [0; 4]).then_some(key)
     }
-    fn accepts(self, slot: u8) -> bool {
+    fn accepts(&self, slot: u8) -> bool {
         self.opaque[slot as usize / 64] & (1 << (slot % 64)) != 0
     }
 }
@@ -58,8 +63,46 @@ impl Key {
 struct Triangles {
     vertices: Vec<[f32; 3]>,
     indices: Vec<u32>,
-    // Octahedral face normal and material slot, indexed by hardware primitive ID.
-    attributes: Vec<[u32; 2]>,
+    attributes: HitData,
+}
+
+#[derive(Default)]
+struct HitData {
+    // Oct normal, material slot and relative word offset to three half2 UVs, in primitive order.
+    faces: Vec<[u32; 2]>,
+    uv: Vec<[u32; 3]>,
+}
+
+impl HitData {
+    fn push(&mut self, normal: Vec3, slot: u8, mapped: bool, uv: impl FnOnce() -> [glam::Vec2; 3]) {
+        let mut material = u32::from(slot);
+        if mapped {
+            // The final offset is relative to the beginning of this primitive, so
+            // reordering or instancing complete meshes never requires repacking UVs.
+            material |= (self.uv.len() as u32 + 1) << 8;
+            self.uv.push(uv().map(|v| {
+                let [u, v] = v.to_array().map(|x| u32::from(half::f16::from_f32(x.clamp(-65504., 65504.)).to_bits()));
+                u | (v << 16)
+            }));
+        }
+        self.faces.push([octahedral(normal), material]);
+    }
+
+    fn finish(&mut self) {
+        if self.uv.is_empty() {
+            return;
+        }
+        // Even if every triangle is textured, the largest offset fits in 24 bits.
+        const _: () = assert!(MAX_TRIANGLES * 5 < 1 << 24);
+        let end = self.faces.len() as u32;
+        for (i, [_, material]) in self.faces.iter_mut().enumerate() {
+            let uv = *material >> 8;
+            if uv != 0 {
+                let words = 2 * (end - i as u32) + 3 * (uv - 1);
+                *material = (*material & 255) | (words << 8);
+            }
+        }
+    }
 }
 
 fn decode(asset: &dyn MeshAsset, key: Key) -> Option<Triangles> {
@@ -93,26 +136,29 @@ fn decode(asset: &dyn MeshAsset, key: Key) -> Option<Triangles> {
                 if !key.accepts(tri.material_slot) {
                     continue;
                 }
-                if result.attributes.len() as u64 >= MAX_TRIANGLES {
+                if result.attributes.faces.len() as u64 >= MAX_TRIANGLES {
                     return None;
                 }
                 let indices = tri.vertices.map(|v| base + u32::from(v));
                 let [a, b, c] = indices.map(|i| Vec3::from_array(result.vertices[i as usize]));
                 let Some(normal) = (b - a).cross(c - a).try_normalize() else { continue };
                 result.indices.extend(indices);
-                result.attributes.push([octahedral(normal), u32::from(tri.material_slot)]);
+                let slot = tri.material_slot;
+                let mapped = key.mapped[slot as usize / 64] & (1 << (slot % 64)) != 0;
+                result.attributes.push(normal, slot, mapped, || tri.vertices.map(|i| cluster.uv(i as usize)));
             }
             if start == result.indices.len() {
                 result.vertices.truncate(base as usize)
             }
         }
     }
+    result.attributes.finish();
     (!result.indices.is_empty()).then_some(result)
 }
 
 enum State {
     Reading(mpsc::Receiver<Option<Triangles>>),
-    Ready(RayMesh, Box<[[u32; 2]]>),
+    Ready(RayMesh, HitData),
     Failed,
     Budget,
 }
@@ -196,7 +242,7 @@ impl RayWorld {
                     continue;
                 }
             };
-            uploads = uploads.saturating_sub(data.attributes.len());
+            uploads = uploads.saturating_sub(data.attributes.faces.len());
             if room == 0 {
                 entry.state = State::Budget;
                 continue;
@@ -204,7 +250,7 @@ impl RayWorld {
             match gpu.device.create_ray_mesh(&data.vertices, &data.indices) {
                 Ok(mesh) if mesh.size() <= room => {
                     room -= mesh.size();
-                    entry.state = State::Ready(mesh, data.attributes.into_boxed_slice());
+                    entry.state = State::Ready(mesh, data.attributes);
                 }
                 Ok(_) => entry.state = State::Budget,
                 Err(e) => {
@@ -353,7 +399,7 @@ impl RayWorld {
             if !entry.touched {
                 if let State::Ready(mesh, attributes) = &entry.state {
                     stats.meshes += 1;
-                    stats.triangles += attributes.len() as u64;
+                    stats.triangles += attributes.faces.len() as u64;
                     stats.bytes += mesh.size();
                 }
                 entry.touched = true;
@@ -439,5 +485,48 @@ impl RayWorld {
             );
         }
         stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hit_uv_offsets_are_sparse_and_relative_to_each_primitive() {
+        let mut data = HitData::default();
+        data.push(Vec3::Y, 255, false, || panic!("unmapped triangles must not read UVs"));
+        data.push(Vec3::Z, 1, true, || [glam::Vec2::new(1., 0.5); 3]);
+        data.push(Vec3::Y, 11, false, || unreachable!());
+        data.push(-Vec3::X, 207, true, || [glam::Vec2::new(-1., 2.); 3]);
+        data.finish();
+        let mut table = vec![0xdead_beefu32; 8];
+        table.extend_from_slice(bytemuck::cast_slice(&data.faces));
+        table.extend_from_slice(bytemuck::cast_slice(&data.uv));
+        assert_eq!(table[9], 255);
+        assert_eq!(table[13], 11);
+        for (face, slot, uv) in [(1, 1, 0x3800_3c00), (3, 207, 0x4000_bc00)] {
+            let base = 8 + 2 * face;
+            let record = table[base + 1];
+            assert_eq!(record & 255, slot);
+            let offset = base + (record >> 8) as usize;
+            assert_eq!(&table[offset..offset + 3], &[uv; 3]);
+        }
+    }
+
+    #[test]
+    fn diffuse_hit_and_filter_shaders_validate_without_a_vendor_sdk() {
+        use crate::shaders::{COMMON, TYPES, compose};
+        for code in [
+            compose(&[COMMON, TYPES, include_str!("rays/materials.wgsl")]),
+            compose(&[COMMON, include_str!("sky/light.wgsl"), include_str!("rays/reconstruct.wgsl")]),
+            compose(&[include_str!("rays/filter.wgsl")]),
+        ] {
+            let module =
+                naga::front::wgsl::parse_str(&code).unwrap_or_else(|err| panic!("{}", err.emit_to_string(&code)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap();
+        }
     }
 }
