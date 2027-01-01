@@ -296,3 +296,66 @@ fn invalid_source_is_reported_without_poisoning_the_next_pipeline() {
     queue.submit([enc.finish()]).unwrap();
     assert_eq!(read(&device, &answer), want);
 }
+
+#[test]
+#[ignore = "native GPU"]
+fn an_unused_group_survives_pipeline_switches_in_the_same_pass() {
+    let (device, queue) = open();
+    let shader = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some("sparse groups"),
+        source: ShaderSource::Wgsl(
+            r#"
+            @group(0) @binding(0) var<storage, read_write> result: u32;
+            @group(2) @binding(0) var<uniform> addend: u32;
+            @compute @workgroup_size(1) fn add() { result += addend; }
+            @compute @workgroup_size(1) fn double() { result *= 2u; }
+        "#
+            .into(),
+        ),
+    });
+    let pipeline = |name, layout| {
+        device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: None,
+            layout,
+            module: &shader,
+            entry_point: Some(name),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    };
+    let add = pipeline("add", None);
+    let first = add.get_bind_group_layout(0);
+    let third = add.get_bind_group_layout(2);
+    let empty = device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: None, entries: &[] });
+    let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+        bind_group_layouts: &[Some(&first), Some(&empty), Some(&empty)],
+        ..Default::default()
+    });
+    let double = pipeline("double", Some(&layout));
+    let make = |layout: &BindGroupLayout, usage| {
+        let buf = device.create_buffer(&BufferDescriptor { label: None, size: 4, mapped_at_creation: false, usage });
+        let group = device.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout,
+            entries: &[BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
+        });
+        (buf, group)
+    };
+    let (result, out) = make(&first, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
+    let (input, uniform) = make(&third, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+    queue.write_buffer(&input, 0, &11u32.to_le_bytes());
+    let mut enc = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_bind_group(0, &out, &[]);
+        pass.set_bind_group(2, &uniform, &[]);
+        for program in [&add, &double, &add] {
+            pass.set_pipeline(program);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+    }
+    let answer = buffer(&device, 4, true);
+    enc.copy_buffer_to_buffer(&result, 0, &answer, 0, 4);
+    queue.submit([enc.finish()]).unwrap();
+    assert_eq!(read(&device, &answer), 33u32.to_le_bytes());
+}

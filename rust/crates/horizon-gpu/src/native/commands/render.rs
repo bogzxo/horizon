@@ -348,7 +348,7 @@ impl<'a> Batch<'a> {
             for op in &pass.ops {
                 match op {
                     Draw::Pipeline(p) => {
-                        state.pipeline(&p.0.layout);
+                        state.pipeline(&p.0.layout, p.0.used);
                         program = Some(&p.0);
                         self.raw.set_render_pipeline(&**p.0.raw.as_ref().unwrap());
                     }

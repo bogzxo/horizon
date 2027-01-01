@@ -103,11 +103,15 @@ pub(super) struct Tables<'a> {
     layout: Option<&'a PipelineLayout>,
     bound: [Option<&'a Bind>; driver::MAX_BIND_GROUPS],
     dirty: u32,
+    used: u32,
 }
 impl<'a> Tables<'a> {
-    pub fn pipeline(&mut self, layout: &'a PipelineLayout) {
-        if self.layout != Some(layout) {
-            self.dirty = u32::MAX;
+    pub fn pipeline(&mut self, layout: &'a PipelineLayout, used: u32) {
+        // Groups can outlive a pipeline switch within one pass. A program
+        // that skips a slot must ignore whatever was bound there previously.
+        if self.layout != Some(layout) || self.used != used {
+            self.used = used;
+            self.dirty = used;
             self.layout = Some(layout);
         }
     }
@@ -125,14 +129,19 @@ impl<'a> Tables<'a> {
             return;
         }
         for (i, spec) in layout.groups.iter().enumerate() {
-            let Some(spec) = spec else { continue };
-            let Some(b) = self.bound[i].filter(|b| b.group.is_some()) else {
-                assert!(spec.0.entries.is_empty(), "missing binding table {i}");
+            if self.used & (1 << i) == 0 {
                 continue;
-            };
+            }
+            let spec = spec.as_ref().expect("shader requires a binding table");
+            let b = self.bound[i].filter(|b| b.group.is_some()).unwrap_or_else(|| panic!("missing binding table {i}"));
             let group = b.group.as_ref().unwrap();
             if self.dirty & (1 << i) != 0 {
-                assert!(spec.compatible(&group.0.layout), "incompatible binding table {i}");
+                assert!(
+                    spec.compatible(&group.0.layout),
+                    "incompatible binding table {i}, expected {:?}, got {:?}",
+                    spec.0.entries,
+                    group.0.layout.0.entries
+                );
                 // SAFETY: same-device group, matching layout, checked offsets.
                 unsafe {
                     batch.raw.set_bind_group(&*layout.raw, i as u32, &*group.0.raw, &b.offsets);
@@ -239,7 +248,7 @@ impl<'a> Batch<'a> {
             for op in &pass.ops {
                 match op {
                     Op::Pipeline(p) => {
-                        state.pipeline(&p.0.layout);
+                        state.pipeline(&p.0.layout, p.0.used);
                         self.raw.set_compute_pipeline(&**p.0.raw.as_ref().unwrap());
                     }
                     Op::Bind(b) => state.set(b),

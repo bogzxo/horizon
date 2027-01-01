@@ -188,15 +188,21 @@ impl<'a> Stage<'a> {
 pub(super) struct ComputeProgram {
     pub raw: Option<Owned<dyn driver::DynComputePipeline>>,
     pub layout: PipelineLayout,
+    pub used: u32,
 }
 pub(super) struct GraphicsProgram {
     pub raw: Option<Owned<dyn driver::DynRenderPipeline>>,
     pub layout: PipelineLayout,
+    pub used: u32,
     pub colors: Box<[Option<TextureFormat>]>,
     pub depth: Option<TextureFormat>,
     pub samples: u32,
     pub mesh: bool,
     pub vertices: u32,
+}
+
+fn used_groups(entries: &[&Entry]) -> u32 {
+    entries.iter().flat_map(|e| &e.bindings).fold(0, |mask, (group, _)| mask | (1 << group))
 }
 
 impl PipelineLayout {
@@ -322,14 +328,17 @@ impl Device {
             };
             // SAFETY: module and layout were validated together on this device.
             let p = unsafe { ctx.device.create_compute_pipeline(&native) }.map_err(|e| e.to_string())?;
-            Ok(ComputeProgram { raw: Some(owned!(ctx, p, destroy_compute_pipeline)), layout })
+            Ok(ComputeProgram {
+                raw: Some(owned!(ctx, p, destroy_compute_pipeline)),
+                layout,
+                used: used_groups(&[stage.entry]),
+            })
         };
-        ComputePipeline(Arc::new(
-            build().unwrap_or_else(|e| ComputeProgram {
-                raw: None,
-                layout: self.failed_layout(desc.label, e, desc.layout),
-            }),
-        ))
+        ComputePipeline(Arc::new(build().unwrap_or_else(|e| ComputeProgram {
+            raw: None,
+            layout: self.failed_layout(desc.label, e, desc.layout),
+            used: 0,
+        })))
     }
 }
 
@@ -458,12 +467,14 @@ impl Device {
             // SAFETY: all stages, their resource types and the pipeline
             // signature are checked and belong to the same device.
             let p = unsafe { ctx.device.create_render_pipeline(&native) }.map_err(|e| e.to_string())?;
-            Ok((Some(owned!(ctx, p, destroy_render_pipeline)), layout, vertices))
+            Ok((Some(owned!(ctx, p, destroy_render_pipeline)), layout, vertices, used_groups(&entries)))
         };
-        let (raw, layout, vertices) = build().unwrap_or_else(|e| (None, self.failed_layout(label, e, given), 0));
+        let (raw, layout, vertices, used) =
+            build().unwrap_or_else(|e| (None, self.failed_layout(label, e, given), 0, 0));
         RenderPipeline(Arc::new(GraphicsProgram {
             raw,
             layout,
+            used,
             vertices,
             mesh: matches!(geometry, Geometry::Mesh(..)),
             samples: multisample.count,
