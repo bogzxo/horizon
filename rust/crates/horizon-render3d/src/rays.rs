@@ -20,6 +20,10 @@ mod indirect;
 pub(crate) use hits::HitTable;
 mod sun;
 pub(crate) use sun::RaySun;
+#[cfg(test)]
+pub(crate) const NATIVE_PASSES: &[&crate::pass::PassDesc] = &[
+    &sun::SUN, &indirect::RECONSTRUCT, &indirect::MATERIALS, &indirect::FILTER,
+];
 
 // The page pool, not this submission window, sets thread count. Some
 // districts have hundreds of tiny meshes. Bound both count and volume so
@@ -599,12 +603,8 @@ mod tests {
 
     #[test]
     fn diffuse_hit_and_filter_shaders_validate_without_a_vendor_sdk() {
-        use crate::shaders::{COMMON, TYPES, compose};
-        for code in [
-            compose(&[COMMON, TYPES, include_str!("rays/materials.wgsl")]),
-            compose(&[COMMON, include_str!("sky/light.wgsl"), include_str!("rays/reconstruct.wgsl")]),
-            compose(&[include_str!("rays/filter.wgsl")]),
-        ] {
+        for pass in NATIVE_PASSES {
+            let code = pass.source();
             let module =
                 naga::front::wgsl::parse_str(&code).unwrap_or_else(|err| panic!("{}", err.emit_to_string(&code)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())

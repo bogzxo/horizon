@@ -3,7 +3,8 @@
 use super::*;
 use horizon_gpu::{BindGroup, BindGroupLayout, ComputePipeline, RayScene};
 
-const TRACED: PassDesc = PassDesc {
+pub const TRACED: PassDesc = PassDesc {
+    groups: &[BITS_GROUPS[0], BITS_GROUPS[1], crate::pass::RAY_SCENE, BITS_GROUPS[3]],
     shader: &[
         "enable wgpu_ray_query;\n",
         COMMON,
@@ -32,15 +33,9 @@ impl Lamps {
     pub(super) fn new(gpu: &Gpu, mut layouts: Vec<BindGroupLayout>) -> Self {
         let label = Some("Ray-traced local shadows");
         // The standard mask pass leaves group 2 free.
-        let layout = gpu.device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
-            label,
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: C,
-                ty: horizon_gpu::BindingType::AccelerationStructure { vertex_return: false },
-                count: None,
-            }],
-        });
+        let layout = gpu
+            .device
+            .create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor { label, entries: TRACED.groups[2] });
         layouts[2] = layout.clone();
         let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label,

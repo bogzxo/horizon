@@ -12,6 +12,8 @@ mod ambient;
 mod graded;
 #[cfg(not(target_arch = "wasm32"))]
 mod reconstruct;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) const NATIVE_PASSES: &[&PassDesc] = &[&ambient::TRACED, &reconstruct::GUIDES, &reconstruct::CONVERT];
 mod lens;
 mod passes;
 mod shown;

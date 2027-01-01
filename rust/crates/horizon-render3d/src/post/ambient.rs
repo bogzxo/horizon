@@ -6,17 +6,14 @@ use crate::{
     rays::RayWorld,
     shaders::{COMMON, GTAO},
 };
-use horizon_gpu::{BindGroup, BindGroupLayout, ComputePipeline, RayScene, ShaderStages};
+use horizon_gpu::{BindGroup, BindGroupLayout, ComputePipeline, RayScene};
 
-fn source() -> String {
-    crate::shaders::compose(&[
-        "enable wgpu_ray_query;\n",
-        COMMON,
-        include_str!("state.wgsl"),
-        GTAO,
-        include_str!("ambient.wgsl"),
-    ])
-}
+pub(super) const TRACED: PassDesc = PassDesc {
+    entry: "trace_ambient",
+    groups: &[PASSES[OCCLUSION].groups[0], crate::pass::RAY_SCENE],
+    shader: &["enable wgpu_ray_query;\n", COMMON, include_str!("state.wgsl"), GTAO, include_str!("ambient.wgsl")],
+    ..PASSES[OCCLUSION]
+};
 
 pub(super) struct Ambient {
     pipeline: ComputePipeline,
@@ -27,24 +24,15 @@ pub(super) struct Ambient {
 impl Ambient {
     pub(super) fn new(gpu: &Gpu, screen: BindGroupLayout) -> Self {
         let label = Some("Ray-traced ambient occlusion");
-        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
-            label,
-            source: horizon_gpu::ShaderSource::Wgsl(source().into()),
-        });
-        let layout = gpu.device.create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor {
-            label,
-            entries: &[horizon_gpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::COMPUTE,
-                ty: horizon_gpu::BindingType::AccelerationStructure { vertex_return: false },
-                count: None,
-            }],
-        });
+        let module = gpu.device.create_shader_module(TRACED.module());
+        let layout = gpu
+            .device
+            .create_bind_group_layout(&horizon_gpu::BindGroupLayoutDescriptor { label, entries: TRACED.groups[1] });
         let pipeline = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label,
-            layout: Some(&PASSES[OCCLUSION].pipeline_layout(&gpu.device, &[screen, layout.clone()])),
+            layout: Some(&TRACED.pipeline_layout(&gpu.device, &[screen, layout.clone()])),
             module: &module,
-            entry_point: Some("trace_ambient"),
+            entry_point: Some(TRACED.entry),
             compilation_options: Default::default(),
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
@@ -90,7 +78,7 @@ impl Post {
 
 #[test]
 fn ambient_shader_validates() {
-    let s = source();
+    let s = TRACED.source();
     let module = naga::front::wgsl::parse_str(&s).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&module)

@@ -10,6 +10,8 @@ mod turns;
 pub mod places;
 #[cfg(not(target_arch = "wasm32"))]
 mod ray_lamps;
+#[cfg(not(target_arch = "wasm32"))]
+pub use ray_lamps::TRACED as RAY_LAMPS;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
 

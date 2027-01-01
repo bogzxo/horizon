@@ -20,19 +20,20 @@ pub(crate) struct RaySun {
     group: horizon_gpu::BindGroup,
 }
 
+pub(super) const SUN: crate::pass::PassDesc = crate::pass::PassDesc::inferred(
+    "trace_sun",
+    &[],
+    &["enable wgpu_ray_query;\n", crate::shaders::COMMON, include_str!("sun.wgsl")],
+);
+
 fn make(gpu: &Gpu) -> ComputePipeline {
-    let source =
-        crate::shaders::compose(&["enable wgpu_ray_query;\n", crate::shaders::COMMON, include_str!("sun.wgsl")]);
     let label = Some("Native ray sun shadows");
-    let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
-        label,
-        source: horizon_gpu::ShaderSource::Wgsl(source.into()),
-    });
+    let module = gpu.device.create_shader_module(SUN.module());
     gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
         label,
         layout: None,
         module: &module,
-        entry_point: Some("trace_sun"),
+        entry_point: Some(SUN.entry),
         compilation_options: Default::default(),
         cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     })

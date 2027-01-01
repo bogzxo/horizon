@@ -19,7 +19,7 @@ struct Lighting {
 }
 
 const MAPS: [horizon_gpu::BindGroupLayoutEntry; 14] = crate::material::textures::map_bindings(C);
-const PASS: PassDesc = PassDesc {
+pub(super) const PASS: PassDesc = PassDesc {
     entry: "cs_reflect",
     also: &[],
     kind: PassKind::Compute,
@@ -55,7 +55,7 @@ const PASS: PassDesc = PassDesc {
     ],
 };
 
-const FILTER: PassDesc = PassDesc {
+pub(super) const FILTER: PassDesc = PassDesc {
     entry: "resolve_specular",
     also: &[],
     kind: PassKind::Compute,

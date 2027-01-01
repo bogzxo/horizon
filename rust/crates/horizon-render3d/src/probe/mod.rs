@@ -44,6 +44,8 @@ fn store_reflection(pixel: vec2<u32>, light: vec4<f32>) { textureStore(reflectio
 fn continue_reflection(light: vec4<f32>, p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32) -> vec4<f32> { return light; }";
 #[cfg(not(target_arch = "wasm32"))]
 mod hardware;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) const NATIVE_PASSES: &[&PassDesc] = &[&hardware::PASS, &hardware::FILTER];
 
 const FIRST: usize = 0;
 const NEXT: usize = 1;

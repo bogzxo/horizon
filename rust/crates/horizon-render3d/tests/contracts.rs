@@ -266,13 +266,14 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 /// of the plan has the reasons.
 #[test]
 fn every_loop_of_our_own_shaders_is_known_to_end() {
-    const MAKERS: [&str; 18] = [
+    const MAKERS: [&str; 19] = [
         "cull/mod.rs",
         // A test that only compiles all shaders. None of them runs there.
         "every_shader.rs",
         "gi/mod.rs",
         "glass/mod.rs",
         "light/mod.rs",
+        "light/ray_lamps.rs",
         "material/fragment.rs",
         "material/mod.rs",
         "particles/mod.rs",
@@ -513,6 +514,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
     assert_eq!([of_probe[0][3].entry, of_probe[1][0].entry], ["cs_reflect", "cs_reflect_turns"], "the list of the reflections has changed");
     let of_the_rest = [glass::PASSES, material::PASSES, particles::PASSES, post::PASSES, shadow::PASSES, tracks::PASSES, water::PASSES];
     let passes = [cull::PASSES, gi::PASSES, light::PASSES].into_iter().chain(of_raster).chain(of_probe).chain(of_the_rest);
+    #[cfg(not(target_arch = "wasm32"))]
+    let passes = passes.chain([std::slice::from_ref(&light::RAY_LAMPS)]);
     let mut seen = [false; LOOPS.len()];
     for pass in passes.flatten() {
         let lines: Vec<_> = pass.shader.iter().flat_map(|part| part.lines()).collect();

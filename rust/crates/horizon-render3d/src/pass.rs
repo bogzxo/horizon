@@ -40,7 +40,21 @@ pub struct PassDesc {
     pub groups: &'static [&'static [BindGroupLayoutEntry]],
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const RAY_SCENE: &[BindGroupLayoutEntry] = &[
+    entry(0, ShaderStages::COMPUTE, BindingType::AccelerationStructure { vertex_return: false }),
+];
+
 impl PassDesc {
+    /// A native pass whose bindings are inferred from each entry point.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const fn inferred(
+        entry: &'static str, fragments: &'static [&'static str], shader: &'static [&'static str],
+    ) -> Self {
+        let kind = if fragments.is_empty() { PassKind::Compute } else { PassKind::Draw };
+        Self { entry, also: fragments, kind, max_storage: 0, shader, groups: &[] }
+    }
+
     pub fn source(&self) -> String {
         crate::fresh::source(crate::shaders::compose(self.shader))
     }

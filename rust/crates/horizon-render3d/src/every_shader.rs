@@ -14,7 +14,7 @@ use crate::raster::hardware::{depth_state, rig::Rig};
 use crate::resources::Gpu;
 
 /// The values that programs give the numbers in shaders which aren't yes or no.
-const NUMBERS: [(&str, &[f64]); 4] = [("KERNEL_LIST", &[9.0, 14.0]), ("DETAIL", &[0.0, 1.0]), ("PART", &[0.0, 1.0, 2.0]), ("SIDE", &[0.0, 1.0])];
+const NUMBERS: [(&str, &[f64]); 5] = [("STEP", &[1., 2.]), ("KERNEL_LIST", &[9.0, 14.0]), ("DETAIL", &[0.0, 1.0]), ("PART", &[0.0, 1.0, 2.0]), ("SIDE", &[0.0, 1.0])];
 
 /// One pipeline to be made.
 struct Job {
@@ -122,7 +122,7 @@ impl Job {
         let device = &gpu.device;
         let scopes = [horizon_gpu::ErrorFilter::Internal, horizon_gpu::ErrorFilter::Validation].map(|filter| device.push_error_scope(filter));
         let layouts = self.pass.bind_group_layouts(device);
-        let layout = self.pass.pipeline_layout(device, &layouts);
+        let layout = (!layouts.is_empty()).then(|| self.pass.pipeline_layout(device, &layouts));
         let module = match own {
             true => horizon_graphics::own_shader(device, self.pass.module()),
             false => device.create_shader_module(self.pass.module()),
@@ -150,7 +150,7 @@ impl Job {
         if let Some(name) = at(ShaderStage::Compute) {
             let _ = device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(name),
-                layout: Some(&layout),
+                layout: layout.as_ref(),
                 module: &module,
                 entry_point: Some(name),
                 compilation_options: options(),
@@ -159,7 +159,7 @@ impl Job {
         } else if let Some(name) = at(ShaderStage::Vertex) {
             let _ = device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some(name),
-                layout: Some(&layout),
+                layout: layout.as_ref(),
                 vertex: horizon_gpu::VertexState {
                     module: &module, entry_point: Some(name), compilation_options: options(),
                     // All other passes fetch vertices from storage or use the vertex index.
@@ -176,7 +176,7 @@ impl Job {
             let task = at(ShaderStage::Task);
             let _ = device.create_mesh_pipeline(&horizon_gpu::MeshPipelineDescriptor {
                 label: at(ShaderStage::Mesh),
-                layout: Some(&layout),
+                layout: layout.as_ref(),
                 task: task.map(|name| horizon_gpu::TaskState { module: &module, entry_point: Some(name), compilation_options: options() }),
                 mesh: horizon_gpu::MeshState { module: &module, entry_point: at(ShaderStage::Mesh), compilation_options: options() },
                 primitive: Default::default(),
@@ -217,7 +217,13 @@ fn entries_below(folder: &std::path::Path, found: &mut BTreeSet<String>) {
 }
 
 fn every_pass() -> Vec<&'static PassDesc> {
-    pass_table().into_iter().chain(crate::renderer::OWN_PASSES).collect()
+    pass_table().into_iter()
+        .chain(crate::renderer::OWN_PASSES)
+        .chain(crate::post::NATIVE_PASSES.iter().copied())
+        .chain(crate::rays::NATIVE_PASSES.iter().copied())
+        .chain(crate::probe::NATIVE_PASSES.iter().copied())
+        .chain([&crate::light::RAY_LAMPS])
+        .collect()
 }
 
 /// A pass that isn't in the table would be left out by every test that goes through it.
@@ -249,10 +255,14 @@ fn no_constant_is_a_struct() {
 #[test]
 #[ignore = "needs a GPU"]
 fn every_shader_compiles_on_the_device() {
-    Rig::each(module_path!(), "every_shader_compiles_on_the_device", |rig| {
+    Rig::portable(module_path!(), "every_shader_compiles_on_the_device", |rig| {
         let begun = std::time::Instant::now();
         let mut seen = BTreeSet::new();
-        let jobs: Vec<Job> = every_pass().into_iter().flat_map(jobs_of).filter(|job| seen.insert((job.name(), job.pass.source()))).collect();
+        let jobs: Vec<Job> = every_pass().into_iter()
+            .filter(|pass| rig.gpu.caps.ray_queries || !pass.shader.contains(&"enable wgpu_ray_query;\n"))
+            .flat_map(jobs_of)
+            .filter(|job| rig.gpu.caps.mesh_shaders || !job.entries.iter().any(|e| e.0 == ShaderStage::Mesh))
+            .filter(|job| seen.insert((job.name(), job.pass.source()))).collect();
         let (next, refused) = (AtomicUsize::new(0), Mutex::new(vec![]));
         std::thread::scope(|scope| {
             for _ in 0..8 {

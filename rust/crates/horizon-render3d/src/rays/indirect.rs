@@ -13,6 +13,23 @@ use horizon_gpu::{
     RtxGiView, TextureFormat, TextureUsages, TextureView,
 };
 
+use crate::pass::{PassDesc, PassKind, storage, storage_mut};
+const C: horizon_gpu::ShaderStages = horizon_gpu::ShaderStages::COMPUTE;
+pub(super) const MATERIALS: PassDesc = PassDesc {
+    entry: "responses_for_rays",
+    also: &[],
+    kind: PassKind::Compute,
+    max_storage: 2,
+    groups: &[&[storage(0, C), storage_mut(1, C)], &crate::material::textures::map_bindings(C)],
+    shader: &[crate::shaders::COMMON, crate::shaders::TYPES, include_str!("materials.wgsl")],
+};
+pub(super) const RECONSTRUCT: PassDesc = PassDesc::inferred(
+    "reconstruct",
+    &[],
+    &[crate::shaders::COMMON, include_str!("../sky/light.wgsl"), include_str!("reconstruct.wgsl")],
+);
+pub(super) const FILTER: PassDesc = PassDesc::inferred("diffuse_filter", &[], &[include_str!("filter.wgsl")]);
+
 struct Programs {
     sharc: RtxGi,
     reconstruct: ComputePipeline,
@@ -27,63 +44,32 @@ impl Programs {
             "RTXGI kernel creation failed"
         })?;
         let label = Some("RTXGI reconstruction");
-        let source = crate::shaders::compose(&[
-            crate::shaders::COMMON,
-            include_str!("../sky/light.wgsl"),
-            include_str!("reconstruct.wgsl"),
-        ]);
-        let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
-            label,
-            source: horizon_gpu::ShaderSource::Wgsl(source.into()),
-        });
+        let module = gpu.device.create_shader_module(RECONSTRUCT.module());
         let reconstruct = gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
             label,
             layout: None,
             module: &module,
-            entry_point: Some("reconstruct"),
+            entry_point: Some(RECONSTRUCT.entry),
             compilation_options: Default::default(),
             cache: store.cache(),
         });
         if !reconstruct.is_valid() {
             return Err("RTXGI reconstruction shader unavailable");
         }
-        use horizon_gpu::{BindGroupLayoutDescriptor, PipelineLayoutDescriptor, ShaderStages};
-        const C: ShaderStages = ShaderStages::COMPUTE;
-        let maps = gpu.device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label,
-            entries: &crate::material::textures::map_bindings(C),
-        });
-        let buffers = gpu.device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label,
-            entries: &[crate::pass::storage(0, C), crate::pass::storage_mut(1, C)],
-        });
-        let material_layout = gpu.device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label,
-            bind_group_layouts: &[Some(&buffers), Some(&maps)],
-            immediate_size: 0,
-        });
-        let program = |name, sources: &[&str], layout, constants: &[(&str, f64)]| {
-            let module = gpu.device.create_shader_module(horizon_gpu::ShaderModuleDescriptor {
-                label: Some(name),
-                source: horizon_gpu::ShaderSource::Wgsl(crate::shaders::compose(sources).into()),
-            });
+        let material_layout = MATERIALS.pipeline_layout(&gpu.device, &MATERIALS.bind_group_layouts(&gpu.device));
+        let program = |name, pass: &PassDesc, layout, constants: &[(&str, f64)]| {
+            let module = gpu.device.create_shader_module(pass.module());
             gpu.device.create_compute_pipeline(&horizon_gpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout,
                 module: &module,
-                entry_point: None,
+                entry_point: Some(pass.entry),
                 compilation_options: horizon_gpu::PipelineCompilationOptions { constants, ..Default::default() },
                 cache: store.cache(),
             })
         };
-        let materials = program(
-            "Ray material response",
-            &[crate::shaders::COMMON, crate::shaders::TYPES, include_str!("materials.wgsl")],
-            Some(&material_layout),
-            &[],
-        );
-        let filter = [1., 2.]
-            .map(|step| program("RTXGI diffuse filter", &[include_str!("filter.wgsl")], None, &[("STEP", step)]));
+        let materials = program("Ray material response", &MATERIALS, Some(&material_layout), &[]);
+        let filter = [1., 2.].map(|step| program("RTXGI diffuse filter", &FILTER, None, &[("STEP", step)]));
         if !materials.is_valid() || filter.iter().any(|p| !p.is_valid()) {
             return Err("RTXGI shading pipelines unavailable");
         }

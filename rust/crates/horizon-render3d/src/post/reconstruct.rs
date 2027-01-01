@@ -5,6 +5,11 @@ use crate::{MetalFxMode, Reconstruction3D, resources::ViewResources, view::view_
 use glam::{Mat4, Vec2, Vec3};
 use horizon_gpu::{self as gpu, ReconstructionCamera, TextureFormat as F};
 
+pub(super) const GUIDES: PassDesc =
+    PassDesc::inferred("screen", &["capture_guides", "capture_separate"], &[include_str!("guides.wgsl")]);
+pub(super) const CONVERT: PassDesc =
+    PassDesc::inferred("screen", &["convert", "fallback"], &[include_str!("reconstruct.wgsl")]);
+
 pub(super) struct Reconstruct {
     pub output: Target,
     temporal: Option<Box<Temporal>>,
@@ -39,7 +44,7 @@ impl Guides {
         let device = ctx.gpu;
         let t = &*ctx.targets;
         let target = |name| Target::new(device, name, t.size, 1, F::Rgba16Float, TextureUsages::RENDER_ATTACHMENT);
-        let shader = device.device.create_shader_module(gpu::include_wgsl!("guides.wgsl"));
+        let shader = device.device.create_shader_module(GUIDES.module());
         let separate = matches!(t.resolution.mode, Reconstruction3D::MetalFx(MetalFxMode::Denoised, _));
         let input = Draw::new(
             device,
@@ -207,7 +212,7 @@ impl Reconstruct {
             }
             _ => None,
         };
-        let shader = gpu.device.create_shader_module(gpu::include_wgsl!("reconstruct.wgsl"));
+        let shader = gpu.device.create_shader_module(CONVERT.module());
         let fallback = |source: &Target| {
             Draw::new(gpu, &shader, "fallback", &[HDR_FORMAT], &[(2, Texture(&source.view)), (3, Sampler(linear))])
         };
